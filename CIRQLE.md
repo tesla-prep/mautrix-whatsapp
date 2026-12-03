@@ -47,7 +47,9 @@ and deployed from `cirqle-agents/deploy/team-messenger/prod/compose.yaml`.
   message that doesn't say which command it answers. Refusals: 400 not a group or
   community; 403 the number is not connected, not in the group, or WhatsApp lets
   only admins get the link; 502 WhatsApp's other refusals; 504 no answer. The
-  bridge logs the group and whether it was a reset, never the link.
+  patch's own log line has the group and whether it was a reset, not the link;
+  whatsmeow's debug traffic log (`logging.min_level: debug`) still holds
+  WhatsApp's answer with the invite code.
 - Channels the login owns, administers or follows get rooms: two minutes after
   connecting and then hourly, the bridge lists the subscribed channels
   (`GetSubscribedNewsletters`, at most 100), resyncs each one (name, avatar, the
