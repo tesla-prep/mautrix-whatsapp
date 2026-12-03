@@ -68,6 +68,22 @@ func (wa *WhatsAppConnector) addProvisioningRoutes() {
 	prov.GetRouter().HandleFunc("POST /v3/cirqle/group_admin", func(w http.ResponseWriter, r *http.Request) {
 		wa.postGroupAdmin(w, r, prov.GetUser(r))
 	})
+	prov.GetRouter().HandleFunc("POST /v3/cirqle/invite_link", func(w http.ResponseWriter, r *http.Request) {
+		wa.postInviteLink(w, r, prov.GetUser(r))
+	})
+}
+
+// requestLogin is the user's login the request names with login_id, or their default one.
+func (wa *WhatsAppConnector) requestLogin(r *http.Request, user *bridgev2.User) *bridgev2.UserLogin {
+	loginID := r.URL.Query().Get("login_id")
+	if loginID == "" {
+		return user.GetDefaultLogin()
+	}
+	login := wa.Bridge.GetCachedUserLoginByID(networkid.UserLoginID(loginID))
+	if login == nil || login.UserMXID != user.MXID {
+		return nil
+	}
+	return login
 }
 
 func (wa *WhatsAppConnector) postGroupAdmin(w http.ResponseWriter, r *http.Request, user *bridgev2.User) {
@@ -76,13 +92,7 @@ func (wa *WhatsAppConnector) postGroupAdmin(w http.ResponseWriter, r *http.Reque
 		mautrix.MBadJSON.WithMessage("room_id and participant are required").Write(w)
 		return
 	}
-	login := user.GetDefaultLogin()
-	if loginID := r.URL.Query().Get("login_id"); loginID != "" {
-		login = wa.Bridge.GetCachedUserLoginByID(networkid.UserLoginID(loginID))
-		if login != nil && login.UserMXID != user.MXID {
-			login = nil
-		}
-	}
+	login := wa.requestLogin(r, user)
 	if login == nil {
 		mautrix.MNotFound.WithMessage("Login not found").Write(w)
 		return
