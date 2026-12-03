@@ -38,6 +38,16 @@ and deployed from `cirqle-agents/deploy/team-messenger/prod/compose.yaml`.
   number is not in the group or not an admin), promotes or demotes, and updates
   the room's power levels at once; 502 is WhatsApp's refusal, 504 no answer.
   Matrix power levels can't do it: an admin (50) can't lower another admin.
+- A group's or community's invite link comes through the provisioning API (CIRQLE
+  Messenger's «Invite to group via link», sent by the relay bot):
+  `POST /_matrix/provision/v3/cirqle/invite_link?user_id=<owner>&login_id=<login>`
+  with `{"room_id": "!…", "reset": false}` answers `{"link": "https://chat.whatsapp.com/…"}`
+  as that login (`GetGroupInviteLink`); `reset` revokes the old link first. The
+  link is the answer to this request: the `invite-link` command answers with a
+  message that doesn't say which command it answers. Refusals: 400 not a group or
+  community; 403 the number is not connected, not in the group, or WhatsApp lets
+  only admins get the link; 502 WhatsApp's other refusals; 504 no answer. The
+  bridge logs the group and whether it was a reset, never the link.
 - Channels the login owns, administers or follows get rooms: two minutes after
   connecting and then hourly, the bridge lists the subscribed channels
   (`GetSubscribedNewsletters`, at most 100), resyncs each one (name, avatar, the
