@@ -38,12 +38,11 @@ func prepareImageForWhatsApp(data []byte, mime string, info *event.FileInfo) ([]
 		if err = jpeg.Encode(&out, decoded, &jpeg.Options{Quality: 80}); err != nil {
 			return nil, fmt.Errorf("%w: failed to encode JPEG image: %w", bridgev2.ErrMediaConvertFailed, err)
 		}
+		bounds := decoded.Bounds()
+		info.Width, info.Height = bounds.Dx(), bounds.Dy()
 		data = out.Bytes()
 	default:
 		return nil, fmt.Errorf("%w %s in image message", bridgev2.ErrUnsupportedMediaType, mime)
-	}
-	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(data)); err == nil {
-		info.Width, info.Height = cfg.Width, cfg.Height
 	}
 	return data, nil
 }

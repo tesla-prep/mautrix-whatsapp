@@ -68,3 +68,26 @@ func TestWhatsAppImageUsesMediaPixelDimensions(t *testing.T) {
 		})
 	}
 }
+
+func TestWhatsAppKeepsOrientedJPEGDimensions(t *testing.T) {
+	const width, height = 96, 64
+	var jpegData bytes.Buffer
+	if err := jpeg.Encode(&jpegData, image.NewRGBA(image.Rect(0, 0, width, height)), nil); err != nil {
+		t.Fatal(err)
+	}
+	exif := "\xff\xe1\x00\x22Exif\x00\x00II\x2a\x00\x08\x00\x00\x00" +
+		"\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00"
+	src := jpegData.Bytes()
+	portrait := append([]byte("\xff\xd8"+exif), src[2:]...)
+	info := &event.FileInfo{Width: height, Height: width}
+	data, err := prepareImageForWhatsApp(portrait, "image/jpeg", info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, portrait) {
+		t.Fatal("original JPEG bytes changed")
+	}
+	if info.Width != height || info.Height != width {
+		t.Fatalf("JPEG display dimensions: got %dx%d; want %dx%d", info.Width, info.Height, height, width)
+	}
+}
