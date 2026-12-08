@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/jpeg"
 	"net/http"
 	"slices"
 	"strconv"
@@ -436,20 +435,6 @@ func (img *PaddedImage) At(x, y int) color.Color {
 	return img.Image.At(x-img.OffsetX, y-img.OffsetY)
 }
 
-func (mc *MessageConverter) convertToJPEG(webpImage []byte) ([]byte, error) {
-	decoded, _, err := image.Decode(bytes.NewReader(webpImage))
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode webp image: %w", err)
-	}
-
-	var jpgBuffer bytes.Buffer
-	if err = jpeg.Encode(&jpgBuffer, decoded, &jpeg.Options{Quality: 80}); err != nil {
-		return nil, fmt.Errorf("failed to encode png image: %w", err)
-	}
-
-	return jpgBuffer.Bytes(), nil
-}
-
 func (mc *MessageConverter) convertToWebP(img []byte) ([]byte, int, error) {
 	decodedImg, _, err := image.Decode(bytes.NewReader(img))
 	if err != nil {
@@ -565,18 +550,11 @@ func (mc *MessageConverter) reuploadFileToWhatsApp(
 		}
 	case event.MsgImage:
 		mediaType = whatsmeow.MediaImage
-		switch mime {
-		case "image/jpeg":
-			// allowed
-		case "image/webp", "image/png":
-			data, err = mc.convertToJPEG(data)
-			if err != nil {
-				return nil, nil, "image/webp", fmt.Errorf("%w (webp to png): %s", bridgev2.ErrMediaConvertFailed, err)
-			}
-			mime = "image/jpeg"
-		default:
-			return nil, nil, mime, fmt.Errorf("%w %s in image message", bridgev2.ErrUnsupportedMediaType, mime)
+		data, err = prepareImageForWhatsApp(data, mime, content.Info)
+		if err != nil {
+			return nil, nil, mime, err
 		}
+		mime = "image/jpeg"
 	case event.MsgVideo:
 		switch mime {
 		case "video/mp4", "video/3gpp":
