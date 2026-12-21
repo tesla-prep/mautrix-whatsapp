@@ -132,8 +132,9 @@ file, replay of ordinary group messages, or change to Matrix history visibility.
 
 Both tables belong to the login and use the separate `cirqle_whatsapp_version`
 migrations. No data is imported from Matrix or previous backups. Each login sees
-only what it observed for its own WhatsApp group. Keep at most the newest 25
-eligible records per login and group for up to 14 days, with an hourly cleanup.
+only what it observed for its own WhatsApp group. Keep the latest 100 eligible
+records per login and group for up to 14 days, with hourly cleanup. Share at
+most 25 from before the recipient joined.
 Remove a record on an observed edit or revoke and clear history when the login
 leaves the group or is removed. Do not store
 disappearing or view-once content, private and channel messages, media bytes as
@@ -146,18 +147,39 @@ rechecks eligibility, including the WhatsApp login's authority to share and the
 recipient's current membership. It selects only eligible messages from before
 the observed join (valid for 24 hours) and uses recipient-scoped delivery in the
 WhatsApp SDK. If eligibility or delivery scope cannot be verified, do not send.
-Claim the observed join before sending so an ambiguous network result cannot
-cause a second send on that login. The browser and relay bot never read the
+Claim the observed join after the upload but before the addressed send. This
+allows another attempt after a failed upload but prevents a second send when
+the first send's outcome is ambiguous. The browser and relay bot never read the
 stored originals.
 
 `build.sh` applies a narrow patch to a temporary copy of the pinned whatsmeow:
 group-history media support from [whatsmeow#1373], the provider's group setting,
-and the recipient-scoped send pattern from [WazzapClients]. The patch exposes
-only the group-history bundle operation, not a general targeted group send.
+and the recipient-scoped send pattern from [WazzapClients] and [Baileys]. The
+patch exposes only the group-history bundle operation, not a general targeted
+group send.
 Ordinary `go build` without the patched SDK leaves history capture and sending
-unavailable. `sh ./with-whatsmeow.sh go test -tags goolm ./pkg/connector/...`
+unavailable. `sh ./with-whatsmeow.sh go test -tags goolm ./pkg/connector/... go.mau.fi/whatsmeow`
 exercises the same SDK as the CIRQLE build. Confirm delivery and visibility on
 an actual WhatsApp recipient before release.
 
+An older image can open schema v2 but does not run expiry cleanup. To roll back
+to v1, stop the bridge, take and verify the usual database backup, and confirm
+that `SELECT version FROM cirqle_whatsapp_version;` returns exactly one row
+with `2`. Run the following in a SQL client that aborts on error (for example
+`sqlite3 -bail`), then start the old bridge. It deletes the retained history and
+join state, not the upstream WhatsApp tables or the v1 connection journal.
+
+```sql
+BEGIN;
+DROP TABLE whatsapp_group_history_join;
+DROP TABLE whatsapp_group_history_message;
+UPDATE cirqle_whatsapp_version SET version = 1, compat = 1;
+COMMIT;
+```
+
+Upgrading again recreates the empty tables; history and joins are not rebuilt
+retroactively.
+
 [whatsmeow#1373]: https://github.com/tulir/whatsmeow/pull/1373
 [WazzapClients]: https://github.com/Chomosuke9/WazzapClients/blob/v0.60.0/patches/hypermeow.patch
+[Baileys]: https://github.com/WhiskeySockets/Baileys/pull/3033

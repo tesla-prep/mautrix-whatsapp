@@ -33,8 +33,10 @@ const (
 )
 
 type groupHistorySDK interface {
+	GetGroupInfo(context.Context, types.JID) (*types.GroupInfo, error)
 	UploadGroupHistory(context.Context, []byte) (whatsmeow.UploadResponse, error)
 	SendGroupHistoryBundle(context.Context, types.JID, types.JID, *waE2E.Message) (whatsmeow.SendResponse, error)
+	SendMessage(context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 	GroupHistoryAllowsMembers(*types.GroupInfo) bool
 }
 
@@ -203,12 +205,39 @@ func (wa *WhatsAppClient) shareGroupHistory(ctx context.Context, req reqGroupHis
 	if joinedAt.After(now) || now.Sub(joinedAt) >= groupHistoryJoinWindow {
 		return mautrix.MForbidden.WithMessage("This WhatsApp join is no longer eligible")
 	}
-	group, member, err := wa.groupHistoryRecipient(ctx, sdk, req)
+	portal, err := wa.Main.Bridge.GetPortalByMXID(ctx, req.RoomID)
+	if err != nil {
+		return err
+	} else if portal == nil {
+		return mautrix.MInvalidParam.WithMessage("This room is not a WhatsApp group")
+	}
+	group, err := waid.ParsePortalID(portal.ID)
+	if err != nil || group.Server != types.GroupServer {
+		return mautrix.MInvalidParam.WithMessage("Only WhatsApp groups can share history")
+	}
+	target, err := wa.participantJID(ctx, req.Participant)
 	if err != nil {
 		return err
 	}
+	return wa.shareGroupHistoryForJoin(ctx, sdk, group, target, now, joinedAt)
+}
+
+func (wa *WhatsAppClient) shareGroupHistoryForJoin(ctx context.Context, sdk groupHistorySDK, group, target types.JID, now, joinedAt time.Time) error {
+	member, err := wa.groupHistoryRecipient(ctx, sdk, group, target)
+	if err != nil {
+		return err
+	}
+	groupID, login := group.String(), wa.UserLogin.ID
 	history := wa.Main.DB.GroupHistory
-	rows, err := history.MessagesBefore(ctx, wa.UserLogin.ID, group.String(), now.Add(-groupHistoryWindow), joinedAt)
+	joinID, err := history.PendingJoin(ctx, login, groupID, [3]string{
+		member.JID.ToNonAD().String(), member.PhoneNumber.ToNonAD().String(), member.LID.ToNonAD().String(),
+	}, joinedAt)
+	if err != nil {
+		return err
+	} else if joinID == "" {
+		return mautrix.MForbidden.WithMessage("This WhatsApp join is unavailable or has already been shared")
+	}
+	rows, err := history.MessagesBefore(ctx, login, groupID, now.Add(-groupHistoryWindow), joinedAt)
 	if err != nil {
 		return err
 	}
@@ -219,38 +248,28 @@ func (wa *WhatsAppClient) shareGroupHistory(ctx context.Context, req reqGroupHis
 	if err != nil {
 		return err
 	}
-	claimed, err := wa.claimGroupHistoryJoin(ctx, group, member, joinedAt)
+	uploaded, err := sdk.UploadGroupHistory(ctx, data)
+	if err != nil {
+		return errWhatsAppRefused.WithMessage("WhatsApp refused the history upload")
+	}
+	claimed, err := history.Claim(ctx, login, groupID, joinID, joinedAt)
 	if err != nil {
 		return err
 	} else if !claimed {
 		return mautrix.MForbidden.WithMessage("This WhatsApp join is unavailable or has already been shared")
 	}
-	return sendGroupHistory(ctx, wa.Client, sdk, group, member.JID.ToNonAD(), data, oldest, len(rows))
+	return wa.sendGroupHistory(ctx, sdk, group, member.JID.ToNonAD(), uploaded, oldest, len(rows))
 }
 
-func (wa *WhatsAppClient) groupHistoryRecipient(ctx context.Context, sdk groupHistorySDK, req reqGroupHistory) (types.JID, *types.GroupParticipant, error) {
-	portal, err := wa.Main.Bridge.GetPortalByMXID(ctx, req.RoomID)
-	if err != nil {
-		return types.EmptyJID, nil, err
-	} else if portal == nil {
-		return types.EmptyJID, nil, mautrix.MInvalidParam.WithMessage("This room is not a WhatsApp group")
-	}
-	group, err := waid.ParsePortalID(portal.ID)
-	if err != nil || group.Server != types.GroupServer {
-		return types.EmptyJID, nil, mautrix.MInvalidParam.WithMessage("Only WhatsApp groups can share history")
-	}
-	target, err := wa.participantJID(ctx, req.Participant)
-	if err != nil {
-		return types.EmptyJID, nil, err
-	}
-	info, err := wa.Client.GetGroupInfo(ctx, group)
+func (wa *WhatsAppClient) groupHistoryRecipient(ctx context.Context, sdk groupHistorySDK, group, target types.JID) (*types.GroupParticipant, error) {
+	info, err := sdk.GetGroupInfo(ctx, group)
 	if errors.Is(err, whatsmeow.ErrNotInGroup) || errors.Is(err, whatsmeow.ErrGroupNotFound) {
-		return types.EmptyJID, nil, mautrix.MForbidden.WithMessage("The number is not in this WhatsApp group")
+		return nil, mautrix.MForbidden.WithMessage("The number is not in this WhatsApp group")
 	} else if err != nil {
-		return types.EmptyJID, nil, errWhatsAppRefused.WithMessage("WhatsApp didn't confirm group membership")
+		return nil, errWhatsAppRefused.WithMessage("WhatsApp didn't confirm group membership")
 	}
 	if info.IsParent || info.Suspended {
-		return types.EmptyJID, nil, mautrix.MForbidden.WithMessage("This WhatsApp group can't share history")
+		return nil, mautrix.MForbidden.WithMessage("This WhatsApp group can't share history")
 	}
 	var canShare bool
 	var member *types.GroupParticipant
@@ -262,21 +281,9 @@ func (wa *WhatsAppClient) groupHistoryRecipient(ctx context.Context, sdk groupHi
 		}
 	}
 	if !canShare || member == nil {
-		return types.EmptyJID, nil, mautrix.MForbidden.WithMessage("WhatsApp must allow this number to share and the recipient must still be in the group")
+		return nil, mautrix.MForbidden.WithMessage("WhatsApp must allow this number to share and the recipient must still be in the group")
 	}
-	return group, member, nil
-}
-
-func (wa *WhatsAppClient) claimGroupHistoryJoin(ctx context.Context, group types.JID, member *types.GroupParticipant, joinedAt time.Time) (bool, error) {
-	for _, jid := range []types.JID{member.JID, member.PhoneNumber, member.LID} {
-		if !jid.IsEmpty() {
-			ok, err := wa.Main.DB.GroupHistory.Claim(ctx, wa.UserLogin.ID, group.String(), jid.ToNonAD().String(), joinedAt)
-			if err != nil || ok {
-				return ok, err
-			}
-		}
-	}
-	return false, nil
+	return member, nil
 }
 
 func encodeGroupHistory(rows [][]byte) ([]byte, int64, error) {
@@ -303,20 +310,16 @@ func encodeGroupHistory(rows [][]byte) ([]byte, int64, error) {
 	return out.Bytes(), int64(bundle.Messages[0].GetMessageTimestamp()), nil
 }
 
-func sendGroupHistory(ctx context.Context, cli *whatsmeow.Client, sdk groupHistorySDK, group, recipient types.JID, data []byte, oldest int64, count int) error {
-	uploaded, err := sdk.UploadGroupHistory(ctx, data)
-	if err != nil {
-		return errWhatsAppRefused.WithMessage("WhatsApp refused the history upload")
-	}
+func (wa *WhatsAppClient) sendGroupHistory(ctx context.Context, sdk groupHistorySDK, group, recipient types.JID, uploaded whatsmeow.UploadResponse, oldest int64, count int) error {
 	metadata := &waE2E.MessageHistoryMetadata{
 		HistoryReceivers: []string{recipient.String()}, MessageCount: proto.Int64(int64(count)),
 		OldestMessageTimestampInBundle: proto.Int64(oldest), OldestMessageTimestampInWindow: proto.Int64(oldest),
 	}
 	secret := make([]byte, 32)
-	if _, err = rand.Read(secret); err != nil {
+	if _, err := rand.Read(secret); err != nil {
 		return err
 	}
-	_, err = sdk.SendGroupHistoryBundle(ctx, group, recipient, &waE2E.Message{
+	_, err := sdk.SendGroupHistoryBundle(ctx, group, recipient, &waE2E.Message{
 		MessageHistoryBundle: &waE2E.MessageHistoryBundle{
 			Mimetype: proto.String("application/protobuf"), FileSHA256: uploaded.FileSHA256,
 			FileEncSHA256: uploaded.FileEncSHA256, MediaKey: uploaded.MediaKey, DirectPath: proto.String(uploaded.DirectPath),
@@ -327,11 +330,11 @@ func sendGroupHistory(ctx context.Context, cli *whatsmeow.Client, sdk groupHisto
 	if err != nil {
 		return errWhatsAppRefused.WithMessage("WhatsApp did not confirm sending the group history")
 	}
-	_, err = cli.SendMessage(ctx, group, &waE2E.Message{
+	_, err = sdk.SendMessage(ctx, group, &waE2E.Message{
 		MessageHistoryNotice: &waE2E.MessageHistoryNotice{MessageHistoryMetadata: metadata},
 	})
 	if err != nil {
-		return errWhatsAppRefused.WithMessage("History was sent, but WhatsApp did not confirm the group notice")
+		wa.Main.Bridge.Log.Warn().Msg("WhatsApp accepted group history but did not confirm the group notice")
 	}
 	return nil
 }

@@ -135,16 +135,18 @@
  	case types.DefaultUserServer, types.BotServer, types.HiddenUserServer:
  		if req.Peer {
  			data, err = cli.sendPeerMessage(ctx, to, req.ID, message, &resp.DebugTimings)
-@@ -832,6 +858,51 @@
+@@ -830,8 +856,64 @@
+ 		return "", nil, fmt.Errorf("failed to send message node: %w", err)
+ 	}
  	return phash, data, nil
- }
-
++}
++
 +func (cli *Client) sendGroupHistoryDirect(
 +	ctx context.Context, ownID, group types.JID, req SendRequestExtra, message *waE2E.Message,
 +	timings *MessageDebugTimings, extraParams nodeExtraParams,
 +) (string, []byte, error) {
 +	start := time.Now()
-+	plaintext, _, err := marshalMessage(group, message)
++	plaintext, dsmPlaintext, err := marshalMessage(group, message)
 +	timings.Marshal = time.Since(start)
 +	if err != nil {
 +		return "", nil, err
@@ -154,27 +156,12 @@
 +		return "", nil, errors.New("cannot share group history with the sending account")
 +	}
 +	node, devices, err := cli.prepareMessageNode(ctx, group, req.ID, message,
-+		[]types.JID{req.groupHistoryRecipient, own}, plaintext, nil, timings, extraParams)
++		[]types.JID{req.groupHistoryRecipient, own}, plaintext, dsmPlaintext, timings, extraParams)
 +	if err != nil {
 +		return "", nil, err
 +	}
-+	foundRecipient := false
-+	participants := node.GetChildByTag("participants")
-+	for _, child := range participants.GetChildren() {
-+		jid, ok := child.Attrs["jid"].(types.JID)
-+		if child.Tag != "to" || !ok {
-+			return "", nil, errors.New("unexpected group history recipient device")
-+		}
-+		switch jid.ToNonAD() {
-+		case req.groupHistoryRecipient:
-+			foundRecipient = true
-+		case own:
-+		default:
-+			return "", nil, errors.New("unexpected group history recipient device")
-+		}
-+	}
-+	if !foundRecipient {
-+		return "", nil, errors.New("could not encrypt group history for the recipient")
++	if err = completeGroupHistoryNode(node, req.groupHistoryRecipient, own); err != nil {
++		return "", nil, err
 +	}
 +	phash := participantListHashV2(devices)
 +	node.Attrs["phash"] = phash
@@ -182,11 +169,55 @@
 +	data, err := cli.sendNodeAndGetData(ctx, *node)
 +	timings.Send = time.Since(start)
 +	return phash, data, err
+ }
+
++func completeGroupHistoryNode(node *waBinary.Node, recipient, own types.JID) error {
++	foundRecipient := false
++	participants := node.GetChildByTag("participants")
++	for _, child := range participants.GetChildren() {
++		jid, ok := child.Attrs["jid"].(types.JID)
++		if child.Tag != "to" || !ok {
++			return errors.New("unexpected group history recipient device")
++		}
++		switch jid.ToNonAD() {
++		case recipient:
++			foundRecipient = true
++		case own:
++		default:
++			return errors.New("unexpected group history recipient device")
++		}
++	}
++	if !foundRecipient {
++		return errors.New("could not encrypt group history for the recipient")
++	}
++	node.Content = append(node.GetChildren(), waBinary.Node{
++		Tag:   "enc",
++		Attrs: waBinary.Attrs{"v": "2", "type": "skmsg", "mediatype": "group_history"},
++	})
++	return nil
 +}
 +
  func (cli *Client) sendPeerMessage(
  	ctx context.Context,
  	to types.JID,
+@@ -989,6 +1071,8 @@
+ 		return "product"
+ 	case msg.InteractiveResponseMessage != nil:
+ 		return "native_flow_response"
++	case msg.MessageHistoryBundle != nil:
++		return "group_history"
+ 	default:
+ 		return ""
+ 	}
+@@ -1247,7 +1331,7 @@
+ 		return
+ 	}
+
+-	if to.Server != types.GroupServer && to.Server != types.NewsletterServer {
++	if (to.Server != types.GroupServer && to.Server != types.NewsletterServer) || message.GetMessageHistoryBundle() != nil {
+ 		dsmPlaintext, err = proto.Marshal(&waE2E.Message{
+ 			DeviceSentMessage: &waE2E.DeviceSentMessage{
+ 				DestinationJID: proto.String(to.String()),
 --- a/types/group.go
 +++ b/types/group.go
 @@ -43,7 +43,8 @@
@@ -199,3 +230,72 @@
 
  	// Suspended indicates whether the group is currently paused/suspended.
  	Suspended bool
+--- /dev/null
++++ b/group_history_cirqle_test.go
+@@ -0,0 +1,66 @@
++package whatsmeow
++
++import (
++	"testing"
++
++	waBinary "go.mau.fi/whatsmeow/binary"
++	"go.mau.fi/whatsmeow/proto/waE2E"
++	"go.mau.fi/whatsmeow/types"
++	"google.golang.org/protobuf/proto"
++)
++
++func TestGroupHistoryNodeRejectsUnexpectedDevices(t *testing.T) {
++	own := types.NewJID("100", types.HiddenUserServer)
++	recipient := types.NewJID("200", types.HiddenUserServer)
++	unrelated := types.NewJID("300", types.HiddenUserServer)
++	for _, tc := range []struct {
++		name    string
++		devices []types.JID
++		ok      bool
++	}{
++		{"recipient and own", []types.JID{recipient, own}, true},
++		{"recipient only", []types.JID{recipient}, true},
++		{"own only", []types.JID{own}, false},
++		{"includes unrelated member", []types.JID{recipient, own, unrelated}, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			devices := make([]waBinary.Node, len(tc.devices))
++			for i, jid := range tc.devices {
++				jid.Device = 1
++				devices[i] = waBinary.Node{Tag: "to", Attrs: waBinary.Attrs{"jid": jid}}
++			}
++			node := &waBinary.Node{Content: []waBinary.Node{{Tag: "participants", Content: devices}}}
++			if err := completeGroupHistoryNode(node, recipient, own); (err == nil) != tc.ok {
++				t.Fatalf("unexpected eligibility (%v): %v", tc.ok, err)
++			}
++			if tc.ok {
++				marker := node.GetChildByTag("enc")
++				if marker.Content != nil || marker.Attrs["type"] != "skmsg" || marker.Attrs["mediatype"] != "group_history" {
++					t.Fatalf("unexpected group-history marker: %+v", marker)
++				}
++			}
++		})
++	}
++}
++
++func TestGroupHistoryOwnDeviceCopy(t *testing.T) {
++	group := types.NewJID("100", types.GroupServer)
++	message := &waE2E.Message{MessageHistoryBundle: &waE2E.MessageHistoryBundle{}}
++	plaintext, ownCopy, err := marshalMessage(group, message)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var forRecipient, forOwn waE2E.Message
++	if err := proto.Unmarshal(plaintext, &forRecipient); err != nil {
++		t.Fatal(err)
++	}
++	if err := proto.Unmarshal(ownCopy, &forOwn); err != nil {
++		t.Fatal(err)
++	}
++	if !proto.Equal(message, &forRecipient) ||
++		forOwn.GetDeviceSentMessage().GetDestinationJID() != group.String() ||
++		!proto.Equal(message, forOwn.GetDeviceSentMessage().GetMessage()) ||
++		getMediaTypeFromMessage(&forRecipient) != "group_history" {
++		t.Fatal("unexpected group history encoding")
++	}
++}

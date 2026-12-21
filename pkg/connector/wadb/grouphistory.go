@@ -2,13 +2,17 @@ package wadb
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"go.mau.fi/util/dbutil"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 )
 
-const GroupHistoryLimit = 25
+const (
+	GroupHistoryLimit    = 25
+	groupHistoryRetained = 100
+)
 
 type GroupHistoryQuery struct {
 	*dbutil.Database
@@ -29,12 +33,12 @@ func (q *GroupHistoryQuery) Save(ctx context.Context, login networkid.UserLoginI
 		_, err = q.Exec(ctx, `
 			DELETE FROM whatsapp_group_history_message
 			WHERE bridge_id=$1 AND user_login_id=$2 AND group_jid=$3
-			  AND (sender_jid, message_id) IN (
+			  AND (sender_jid, message_id) NOT IN (
 				SELECT sender_jid, message_id FROM whatsapp_group_history_message
 				WHERE bridge_id=$1 AND user_login_id=$2 AND group_jid=$3
-				ORDER BY sent_ms DESC, sender_jid, message_id LIMIT $4 OFFSET $5
+				ORDER BY sent_ms DESC, sender_jid DESC, message_id DESC LIMIT $4
 			  )
-		`, q.BridgeID, login, group, int64(1<<63-1), GroupHistoryLimit)
+		`, q.BridgeID, login, group, groupHistoryRetained)
 		return err
 	})
 }
@@ -51,8 +55,8 @@ func (q *GroupHistoryQuery) MessagesBefore(ctx context.Context, login networkid.
 	rows, err := q.Query(ctx, `
 		SELECT payload FROM whatsapp_group_history_message
 		WHERE bridge_id=$1 AND user_login_id=$2 AND group_jid=$3 AND sent_ms >= $4 AND sent_ms < $5
-		ORDER BY sent_ms, sender_jid, message_id
-	`, q.BridgeID, login, group, since.UnixMilli(), before.UnixMilli())
+		ORDER BY sent_ms DESC, sender_jid DESC, message_id DESC LIMIT $6
+	`, q.BridgeID, login, group, since.UnixMilli(), before.UnixMilli(), GroupHistoryLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +69,7 @@ func (q *GroupHistoryQuery) MessagesBefore(ctx context.Context, login networkid.
 		}
 		result = append(result, data)
 	}
+	slices.Reverse(result)
 	return result, rows.Err()
 }
 
@@ -97,6 +102,18 @@ func (q *GroupHistoryQuery) Claim(ctx context.Context, login networkid.UserLogin
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+func (q *GroupHistoryQuery) PendingJoin(ctx context.Context, login networkid.UserLoginID, group string, members [3]string, joined time.Time) (string, error) {
+	var member string
+	err := q.QueryRow(ctx, `
+		SELECT CASE WHEN MAX(CASE WHEN claimed THEN 1 ELSE 0 END) = 1 THEN ''
+		            ELSE COALESCE(MIN(participant_jid), '') END
+		FROM whatsapp_group_history_join
+		WHERE bridge_id=$1 AND user_login_id=$2 AND group_jid=$3 AND joined_ms=$4
+		  AND participant_jid IN ($5, $6, $7)
+	`, q.BridgeID, login, group, joined.UnixMilli(), members[0], members[1], members[2]).Scan(&member)
+	return member, err
 }
 
 func (q *GroupHistoryQuery) RemoveGroup(ctx context.Context, login networkid.UserLoginID, group string) error {
