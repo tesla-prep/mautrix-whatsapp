@@ -118,3 +118,33 @@ ORDER BY rowid DESC LIMIT 30;
 git fetch upstream --tags
 git rebase --onto vX.Y.Z <old tag> cirqle
 ```
+
+## Group message history (VLA-2268, proposed)
+
+Staff share recent, pre-join WhatsApp messages with one newcomer after an
+invite-link join. The recipient gets WhatsApp's native group history, not a DM,
+file, replay of ordinary group messages, or change to Matrix history visibility.
+
+| Record in `bridge.db` | Key | Data and owner |
+| --- | --- | --- |
+| Recent shareable group message | Bridge, WhatsApp login, group, sender, message ID | Original WhatsApp message and timestamp, kept by the bridge for that login. Index by login, group and message time. |
+| Invite-link join | Bridge, WhatsApp login, group, participant | WhatsApp join timestamp and one-time share state. The bridge records observed invite-link joins and removes eligibility on leave, expiry or a confirmed share. |
+
+Both tables belong to the login and use the separate `cirqle_whatsapp_version`
+migrations. No data is imported from Matrix or previous backups. Each login sees
+only what it observed for its own WhatsApp group. Keep at most the newest 25
+eligible records per login and group, age them out, and remove a record on an
+observed revoke or when the login leaves the group or is removed. Do not store
+disappearing or view-once content, private and channel messages, media bytes as
+separate files, or chat content in logs. The WhatsApp client rules and a test on
+the recipient's device must validate the age limit and eligible message types
+before enabling the action. Existing backups have their own retention.
+
+Element sends an explicit confirmation for the group and selected recipient
+through the same relay-bot authorization pattern as invite links. The bridge
+rechecks eligibility, including the WhatsApp login's authority to share and the
+recipient's current membership. It selects only eligible messages from before
+the observed join and uses recipient-scoped delivery in the WhatsApp SDK. If
+eligibility or delivery scope cannot be verified, do not send. A duplicate
+request must not share the same join twice. The browser and relay bot never read
+the stored originals.
