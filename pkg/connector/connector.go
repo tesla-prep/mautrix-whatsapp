@@ -49,6 +49,9 @@ import (
 )
 
 type WhatsAppConnector struct {
+	BridgeVersion string
+	journal       connectionJournal
+
 	Bridge      *bridgev2.Bridge
 	Config      Config
 	DeviceStore *sqlstore.Container
@@ -159,12 +162,17 @@ func (wa *WhatsAppConnector) Start(ctx context.Context) error {
 	if err != nil {
 		return bridgev2.DBUpgradeError{Err: err, Section: "whatsapp"}
 	}
+	err = wa.DB.Cirqle.Upgrade(ctx)
+	if err != nil {
+		return bridgev2.DBUpgradeError{Err: err, Section: "cirqle"}
+	}
 
 	err = wa.migrateToLIDDMs(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to migrate to LID DMs: %w", err)
 	}
 	wa.addProvisioningRoutes()
+	wa.journal.start(wa)
 	go func() {
 		err = wa.syncMismatchingGhosts(wa.Bridge.BackgroundCtx)
 		if err != nil {
@@ -175,6 +183,7 @@ func (wa *WhatsAppConnector) Start(ctx context.Context) error {
 }
 
 func (wa *WhatsAppConnector) Stop() {
+	wa.journal.stop()
 	if stop := wa.stopMediaEditCacheLoop.Swap(nil); stop != nil {
 		(*stop)()
 	}

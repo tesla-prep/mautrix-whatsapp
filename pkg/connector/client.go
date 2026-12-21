@@ -61,6 +61,7 @@ func (wa *WhatsAppConnector) LoadUserLogin(ctx context.Context, login *bridgev2.
 	login.Client = w
 
 	loginMetadata := login.Metadata.(*waid.UserLoginMetadata)
+	w.diagnostics.init(login.ID, loginMetadata)
 	if loginMetadata.WADeviceID == 0 {
 		return nil
 	}
@@ -101,6 +102,8 @@ type resyncQueueItem struct {
 }
 
 type WhatsAppClient struct {
+	diagnostics connectionDiagnostics
+
 	Main      *WhatsAppConnector
 	UserLogin *bridgev2.UserLogin
 	Client    *whatsmeow.Client
@@ -215,6 +218,7 @@ func (wa *WhatsAppClient) Connect(ctx context.Context) {
 		return
 	}
 	wa.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
+	wa.diagnostics.connecting()
 	wa.Main.firstClientConnectOnce.Do(wa.Main.onFirstClientConnect)
 	if err := wa.Main.updateProxy(ctx, wa.Client, false); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to update proxy")
@@ -229,6 +233,7 @@ func (wa *WhatsAppClient) Connect(ctx context.Context) {
 	if err := wa.Client.ConnectContext(ctx); err != nil {
 		wa.callStopLoops()
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to connect to WhatsApp")
+		wa.recordConnectionEvent(connectionEvent{Kind: "connect_error", After: status.StateUnknownError})
 		state := status.BridgeState{
 			StateEvent: status.StateUnknownError,
 			Error:      WAConnectionFailed,
@@ -287,8 +292,10 @@ func (wa *WhatsAppClient) ConnectBackground(ctx context.Context, params *bridgev
 			cli.GetClientPayload = nil
 		}
 	}()
+	wa.diagnostics.connecting()
 	err := wa.Client.ConnectContext(ctx)
 	if err != nil {
+		wa.recordConnectionEvent(connectionEvent{Kind: "connect_error", After: status.StateUnknownError})
 		return err
 	}
 	defer wa.Disconnect()

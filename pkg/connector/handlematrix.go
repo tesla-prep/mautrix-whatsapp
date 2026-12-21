@@ -115,7 +115,9 @@ func (wa *WhatsAppClient) handleConvertedMatrixMessage(ctx context.Context, msg 
 	msg.AddPendingToIgnore(networkid.TransactionID(wrappedMsgID))
 	msg.AddPendingToIgnore(networkid.TransactionID(wrappedMsgID2))
 	zerolog.Ctx(ctx).Trace().Any("payload", waMsg).Msg("Outgoing message payload")
+	attempt := wa.diagnostics.startSend(msg, chatJID, req.ID)
 	resp, err := wa.Client.SendMessage(ctx, chatJID, waMsg, *req)
+	wa.diagnostics.finishSend(attempt, resp.Timestamp, err)
 	if err != nil {
 		return nil, err
 	}

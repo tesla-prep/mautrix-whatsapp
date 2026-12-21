@@ -18,12 +18,15 @@ var m = mxmain.BridgeMain{
 	Name:        "mautrix-whatsapp",
 	URL:         "https://github.com/mautrix/whatsapp",
 	Description: "A Matrix-WhatsApp puppeting bridge.",
-	Version:     "26.09",
+	Version:     "26.10.0",
 	SemCalVer:   true,
-	Connector:   &connector.WhatsAppConnector{},
+	Connector:   wa,
 }
+
+var wa = &connector.WhatsAppConnector{}
 
 func main() {
 	m.InitVersion(Tag, Commit, BuildTime)
+	wa.BridgeVersion = m.Version
 	m.Run()
 }
