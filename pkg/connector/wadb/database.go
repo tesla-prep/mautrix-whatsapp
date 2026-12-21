@@ -18,6 +18,7 @@ type Database struct {
 	MediaRequest *MediaRequestQuery
 	HSNotif      *HistorySyncNotificationQuery
 	AvatarCache  *AvatarCacheQuery
+	GroupHistory *GroupHistoryQuery
 }
 
 func New(bridgeID networkid.BridgeID, db *dbutil.Database, log zerolog.Logger) *Database {
@@ -26,6 +27,10 @@ func New(bridgeID networkid.BridgeID, db *dbutil.Database, log zerolog.Logger) *
 	return &Database{
 		Database: db,
 		Cirqle:   cirqle,
+		GroupHistory: &GroupHistoryQuery{
+			Database: cirqle,
+			BridgeID: bridgeID,
+		},
 		Conversation: &ConversationQuery{
 			BridgeID: bridgeID,
 			QueryHelper: dbutil.MakeQueryHelper(db, func(_ *dbutil.QueryHelper[*Conversation]) *Conversation {

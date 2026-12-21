@@ -119,7 +119,7 @@ git fetch upstream --tags
 git rebase --onto vX.Y.Z <old tag> cirqle
 ```
 
-## Group message history (VLA-2268, proposed)
+## Group message history (VLA-2268)
 
 Staff share recent, pre-join WhatsApp messages with one newcomer after an
 invite-link join. The recipient gets WhatsApp's native group history, not a DM,
@@ -133,18 +133,31 @@ file, replay of ordinary group messages, or change to Matrix history visibility.
 Both tables belong to the login and use the separate `cirqle_whatsapp_version`
 migrations. No data is imported from Matrix or previous backups. Each login sees
 only what it observed for its own WhatsApp group. Keep at most the newest 25
-eligible records per login and group, age them out, and remove a record on an
-observed revoke or when the login leaves the group or is removed. Do not store
+eligible records per login and group for up to 14 days, with an hourly cleanup.
+Remove a record on an observed edit or revoke and clear history when the login
+leaves the group or is removed. Do not store
 disappearing or view-once content, private and channel messages, media bytes as
-separate files, or chat content in logs. The WhatsApp client rules and a test on
-the recipient's device must validate the age limit and eligible message types
-before enabling the action. Existing backups have their own retention.
+separate files, quotes whose original lifetime is unknown, or chat content in
+logs. Existing backups have their own retention.
 
 Element sends an explicit confirmation for the group and selected recipient
 through the same relay-bot authorization pattern as invite links. The bridge
 rechecks eligibility, including the WhatsApp login's authority to share and the
 recipient's current membership. It selects only eligible messages from before
-the observed join and uses recipient-scoped delivery in the WhatsApp SDK. If
-eligibility or delivery scope cannot be verified, do not send. A duplicate
-request must not share the same join twice. The browser and relay bot never read
-the stored originals.
+the observed join (valid for 24 hours) and uses recipient-scoped delivery in the
+WhatsApp SDK. If eligibility or delivery scope cannot be verified, do not send.
+Claim the observed join before sending so an ambiguous network result cannot
+cause a second send on that login. The browser and relay bot never read the
+stored originals.
+
+`build.sh` applies a narrow patch to a temporary copy of the pinned whatsmeow:
+group-history media support from [whatsmeow#1373], the provider's group setting,
+and the recipient-scoped send pattern from [WazzapClients]. The patch exposes
+only the group-history bundle operation, not a general targeted group send.
+Ordinary `go build` without the patched SDK leaves history capture and sending
+unavailable. `sh ./with-whatsmeow.sh go test -tags goolm ./pkg/connector/...`
+exercises the same SDK as the CIRQLE build. Confirm delivery and visibility on
+an actual WhatsApp recipient before release.
+
+[whatsmeow#1373]: https://github.com/tulir/whatsmeow/pull/1373
+[WazzapClients]: https://github.com/Chomosuke9/WazzapClients/blob/v0.60.0/patches/hypermeow.patch

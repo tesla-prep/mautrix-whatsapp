@@ -71,6 +71,9 @@ func (wa *WhatsAppConnector) addProvisioningRoutes() {
 	prov.GetRouter().HandleFunc("POST /v3/cirqle/invite_link", func(w http.ResponseWriter, r *http.Request) {
 		wa.postInviteLink(w, r, prov.GetUser(r))
 	})
+	prov.GetRouter().HandleFunc("POST /v3/cirqle/share_group_history", func(w http.ResponseWriter, r *http.Request) {
+		wa.postGroupHistory(w, r, prov.GetUser(r))
+	})
 }
 
 // requestLogin is the user's login the request names with login_id, or their default one.

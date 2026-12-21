@@ -375,6 +375,11 @@ func (wa *WhatsAppClient) handleWAMessage(ctx context.Context, evt *events.Messa
 		return
 	}
 
+	if parsedMessageType == "revoke" || parsedMessageType == "edit" {
+		wa.removeGroupHistoryMessage(ctx, evt.Info.Chat, evt.Message.GetProtocolMessage().GetKey().GetID())
+	} else if !evt.IsEphemeral && !evt.IsViewOnce && evt.SourceWebMsg == nil && evt.RetryCount == 0 {
+		wa.recordGroupHistoryMessage(ctx, evt.Info, evt.Message)
+	}
 	res := wa.UserLogin.QueueRemoteEvent(&WAMessageEvent{
 		MessageInfoWrapper: &MessageInfoWrapper{
 			Info: evt.Info,
@@ -794,13 +799,14 @@ func (wa *WhatsAppClient) handleWAGroupInfoChange(ctx context.Context, evt *even
 	if evt.Sender != nil {
 		eventMeta.Sender = wa.makeEventSender(ctx, *evt.Sender)
 	}
+	historyInvite := wa.observeGroupHistoryMembership(ctx, evt)
 	if evt.Delete != nil {
 		eventMeta.Type = bridgev2.RemoteEventChatDelete
 		return wa.UserLogin.QueueRemoteEvent(&simplevent.ChatDelete{EventMeta: eventMeta}).Success
 	} else {
 		return wa.UserLogin.QueueRemoteEvent(&simplevent.ChatInfoChange{
 			EventMeta:      eventMeta,
-			ChatInfoChange: wa.wrapGroupInfoChange(ctx, evt),
+			ChatInfoChange: wa.wrapGroupInfoChange(ctx, evt, historyInvite),
 		}).Success
 	}
 }

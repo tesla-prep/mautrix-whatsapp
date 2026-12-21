@@ -1,0 +1,201 @@
+--- a/download.go
++++ b/download.go
+@@ -40,12 +40,13 @@
+
+ // The known media types
+ const (
+-	MediaImage    MediaType = "WhatsApp Image Keys"
+-	MediaVideo    MediaType = "WhatsApp Video Keys"
+-	MediaAudio    MediaType = "WhatsApp Audio Keys"
+-	MediaDocument MediaType = "WhatsApp Document Keys"
+-	MediaHistory  MediaType = "WhatsApp History Keys"
+-	MediaAppState MediaType = "WhatsApp App State Keys"
++	MediaImage        MediaType = "WhatsApp Image Keys"
++	MediaVideo        MediaType = "WhatsApp Video Keys"
++	MediaAudio        MediaType = "WhatsApp Audio Keys"
++	MediaDocument     MediaType = "WhatsApp Document Keys"
++	MediaHistory      MediaType = "WhatsApp History Keys"
++	MediaAppState     MediaType = "WhatsApp App State Keys"
++	MediaGroupHistory MediaType = "Group History"
+
+ 	MediaStickerPack   MediaType = "WhatsApp Sticker Pack Keys"
+ 	MediaLinkThumbnail MediaType = "WhatsApp Link Thumbnail Keys"
+@@ -102,6 +103,7 @@
+
+ 	"StickerPackMessage":      MediaStickerPack,
+ 	"HistorySyncNotification": MediaHistory,
++	"MessageHistoryBundle":    MediaGroupHistory,
+ 	"ExternalBlobReference":   MediaAppState,
+ }
+
+@@ -110,12 +112,13 @@
+ }
+
+ var mediaTypeToMMSType = map[MediaType]string{
+-	MediaImage:    "image",
+-	MediaAudio:    "audio",
+-	MediaVideo:    "video",
+-	MediaDocument: "document",
+-	MediaHistory:  "md-msg-hist",
+-	MediaAppState: "md-app-state",
++	MediaImage:        "image",
++	MediaAudio:        "audio",
++	MediaVideo:        "video",
++	MediaDocument:     "document",
++	MediaHistory:      "md-msg-hist",
++	MediaAppState:     "md-app-state",
++	MediaGroupHistory: "group-history",
+
+ 	MediaStickerPack:   "sticker-pack",
+ 	MediaLinkThumbnail: "thumbnail-link",
+--- a/group.go
++++ b/group.go
+@@ -622,6 +622,10 @@
+ // GetGroupInfo requests basic info about a group chat from the WhatsApp servers.
+ func (cli *Client) GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
+ 	return cli.getGroupInfo(ctx, jid, true)
++}
++
++func (cli *Client) GroupHistoryAllowsMembers(info *types.GroupInfo) bool {
++	return info != nil && info.MemberShareGroupHistoryMode == "all_member_share"
+ }
+
+ func (cli *Client) cacheGroupInfo(groupInfo *types.GroupInfo, lock bool) ([]store.LIDMapping, []store.RedactedPhoneEntry) {
+@@ -776,6 +780,9 @@
+ 		case "member_add_mode":
+ 			modeBytes, _ := child.Content.([]byte)
+ 			group.MemberAddMode = types.GroupMemberAddMode(modeBytes)
++		case "member_share_group_history_mode":
++			modeBytes, _ := child.Content.([]byte)
++			group.MemberShareGroupHistoryMode = string(modeBytes)
+ 		case "linked_parent":
+ 			group.LinkedParentJID = childAG.JID("jid")
+ 		case "default_sub_group":
+--- a/send.go
++++ b/send.go
+@@ -158,9 +158,24 @@
+
+ 	Meta *types.MsgMetaInfo
+ 	// use this only if you know what you are doing
+-	AdditionalNodes *[]waBinary.Node
++	AdditionalNodes       *[]waBinary.Node
++	groupHistoryRecipient types.JID
+ }
+
++func (cli *Client) UploadGroupHistory(ctx context.Context, contents []byte) (UploadResponse, error) {
++	return cli.Upload(ctx, contents, MediaGroupHistory)
++}
++
++func (cli *Client) SendGroupHistoryBundle(ctx context.Context, group, recipient types.JID, message *waE2E.Message) (SendResponse, error) {
++	targets := message.GetMessageHistoryBundle().GetMessageHistoryMetadata().GetHistoryReceivers()
++	if group.Server != types.GroupServer || recipient.IsEmpty() || recipient != recipient.ToNonAD() ||
++		(recipient.Server != types.DefaultUserServer && recipient.Server != types.HiddenUserServer) ||
++		len(targets) != 1 || targets[0] != recipient.String() {
++		return SendResponse{}, errors.New("invalid group history recipient")
++	}
++	return cli.SendMessage(ctx, group, message, SendRequestExtra{groupHistoryRecipient: recipient})
++}
++
+ // SendMessage sends the given message.
+ //
+ // This method will wait for the server to acknowledge the message before returning.
+@@ -309,6 +324,13 @@
+ 				return
+ 			}
+ 			groupParticipants = cachedData.Members
++			if !req.groupHistoryRecipient.IsEmpty() {
++				if !slices.Contains(groupParticipants, req.groupHistoryRecipient) {
++					err = errors.New("group history recipient is not a group member")
++					return
++				}
++				groupParticipants = []types.JID{req.groupHistoryRecipient}
++			}
+ 			// TODO this is fairly hacky, is there a proper way to determine which identity the message is sent with?
+ 			if cachedData.AddressingMode == types.AddressingModeLID {
+ 				ownID = cli.getOwnLID()
+@@ -387,7 +409,7 @@
+ 	defer cli.messageSendLock.Unlock()
+
+ 	// Peer message retries aren't implemented yet
+-	if !req.Peer {
++	if !req.Peer && req.groupHistoryRecipient.IsEmpty() {
+ 		err = cli.addRecentMessage(ctx, to, req.ID, message, nil)
+ 		if err != nil {
+ 			return
+@@ -408,7 +430,11 @@
+ 	var data []byte
+ 	switch to.Server {
+ 	case types.GroupServer, types.BroadcastServer:
+-		phash, data, err = cli.sendGroup(ctx, ownID, to, groupParticipants, req.ID, message, &resp.DebugTimings, extraParams)
++		if req.groupHistoryRecipient.IsEmpty() {
++			phash, data, err = cli.sendGroup(ctx, ownID, to, groupParticipants, req.ID, message, &resp.DebugTimings, extraParams)
++		} else {
++			phash, data, err = cli.sendGroupHistoryDirect(ctx, ownID, to, req, message, &resp.DebugTimings, extraParams)
++		}
+ 	case types.DefaultUserServer, types.BotServer, types.HiddenUserServer:
+ 		if req.Peer {
+ 			data, err = cli.sendPeerMessage(ctx, to, req.ID, message, &resp.DebugTimings)
+@@ -832,6 +858,51 @@
+ 	return phash, data, nil
+ }
+
++func (cli *Client) sendGroupHistoryDirect(
++	ctx context.Context, ownID, group types.JID, req SendRequestExtra, message *waE2E.Message,
++	timings *MessageDebugTimings, extraParams nodeExtraParams,
++) (string, []byte, error) {
++	start := time.Now()
++	plaintext, _, err := marshalMessage(group, message)
++	timings.Marshal = time.Since(start)
++	if err != nil {
++		return "", nil, err
++	}
++	own := ownID.ToNonAD()
++	if own == req.groupHistoryRecipient {
++		return "", nil, errors.New("cannot share group history with the sending account")
++	}
++	node, devices, err := cli.prepareMessageNode(ctx, group, req.ID, message,
++		[]types.JID{req.groupHistoryRecipient, own}, plaintext, nil, timings, extraParams)
++	if err != nil {
++		return "", nil, err
++	}
++	foundRecipient := false
++	participants := node.GetChildByTag("participants")
++	for _, child := range participants.GetChildren() {
++		jid, ok := child.Attrs["jid"].(types.JID)
++		if child.Tag != "to" || !ok {
++			return "", nil, errors.New("unexpected group history recipient device")
++		}
++		switch jid.ToNonAD() {
++		case req.groupHistoryRecipient:
++			foundRecipient = true
++		case own:
++		default:
++			return "", nil, errors.New("unexpected group history recipient device")
++		}
++	}
++	if !foundRecipient {
++		return "", nil, errors.New("could not encrypt group history for the recipient")
++	}
++	phash := participantListHashV2(devices)
++	node.Attrs["phash"] = phash
++	start = time.Now()
++	data, err := cli.sendNodeAndGetData(ctx, *node)
++	timings.Send = time.Since(start)
++	return phash, data, err
++}
++
+ func (cli *Client) sendPeerMessage(
+ 	ctx context.Context,
+ 	to types.JID,
+--- a/types/group.go
++++ b/types/group.go
+@@ -43,7 +43,8 @@
+ 	Participants         []GroupParticipant
+ 	ParticipantCount     int
+
+-	MemberAddMode GroupMemberAddMode
++	MemberAddMode               GroupMemberAddMode
++	MemberShareGroupHistoryMode string
+
+ 	// Suspended indicates whether the group is currently paused/suspended.
+ 	Suspended bool

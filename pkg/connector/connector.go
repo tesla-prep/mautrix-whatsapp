@@ -173,6 +173,7 @@ func (wa *WhatsAppConnector) Start(ctx context.Context) error {
 	}
 	wa.addProvisioningRoutes()
 	wa.journal.start(wa)
+	go wa.pruneGroupHistory(wa.Bridge.BackgroundCtx)
 	go func() {
 		err = wa.syncMismatchingGhosts(wa.Bridge.BackgroundCtx)
 		if err != nil {
