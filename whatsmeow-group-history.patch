@@ -1,3 +1,34 @@
+--- a/client.go
++++ b/client.go
+@@ -951,6 +951,10 @@
+ }
+
+ func (cli *Client) sendNodeAndGetData(ctx context.Context, node waBinary.Node) ([]byte, error) {
++	return cli.sendNodeWithBeforeSend(ctx, node, nil)
++}
++
++func (cli *Client) sendNodeWithBeforeSend(ctx context.Context, node waBinary.Node, beforeSend func() error) ([]byte, error) {
+ 	if cli == nil {
+ 		return nil, ErrClientIsNil
+ 	}
+@@ -966,7 +970,16 @@
+ 		return nil, fmt.Errorf("failed to marshal node: %w", err)
+ 	}
+
+-	cli.sendLog.Debugf("%s", &node)
++	if beforeSend == nil {
++		cli.sendLog.Debugf("%s", &node)
++	} else {
++		if err := ctx.Err(); err != nil {
++			return nil, err
++		}
++		if err := beforeSend(); err != nil {
++			return nil, err
++		}
++	}
+ 	return payload, sock.SendFrame(ctx, payload)
+ }
+
 --- a/download.go
 +++ b/download.go
 @@ -40,12 +40,13 @@
@@ -73,33 +104,36 @@
  		case "default_sub_group":
 --- a/send.go
 +++ b/send.go
-@@ -158,9 +158,24 @@
+@@ -158,9 +158,27 @@
 
  	Meta *types.MsgMetaInfo
  	// use this only if you know what you are doing
 -	AdditionalNodes *[]waBinary.Node
-+	AdditionalNodes       *[]waBinary.Node
-+	groupHistoryRecipient types.JID
++	AdditionalNodes        *[]waBinary.Node
++	groupHistoryRecipient  types.JID
++	beforeGroupHistorySend func() error
  }
 
 +func (cli *Client) UploadGroupHistory(ctx context.Context, contents []byte) (UploadResponse, error) {
 +	return cli.Upload(ctx, contents, MediaGroupHistory)
 +}
 +
-+func (cli *Client) SendGroupHistoryBundle(ctx context.Context, group, recipient types.JID, message *waE2E.Message) (SendResponse, error) {
++func (cli *Client) SendGroupHistoryBundle(ctx context.Context, group, recipient types.JID, message *waE2E.Message, beforeSend func() error) (SendResponse, error) {
 +	targets := message.GetMessageHistoryBundle().GetMessageHistoryMetadata().GetHistoryReceivers()
 +	if group.Server != types.GroupServer || recipient.IsEmpty() || recipient != recipient.ToNonAD() ||
 +		(recipient.Server != types.DefaultUserServer && recipient.Server != types.HiddenUserServer) ||
-+		len(targets) != 1 || targets[0] != recipient.String() {
++		len(targets) != 1 || targets[0] != recipient.String() || beforeSend == nil {
 +		return SendResponse{}, errors.New("invalid group history recipient")
 +	}
-+	return cli.SendMessage(ctx, group, message, SendRequestExtra{groupHistoryRecipient: recipient})
++	return cli.SendMessage(ctx, group, message, SendRequestExtra{
++		groupHistoryRecipient: recipient, beforeGroupHistorySend: beforeSend,
++	})
 +}
 +
  // SendMessage sends the given message.
  //
  // This method will wait for the server to acknowledge the message before returning.
-@@ -309,6 +324,13 @@
+@@ -309,6 +327,13 @@
  				return
  			}
  			groupParticipants = cachedData.Members
@@ -113,7 +147,7 @@
  			// TODO this is fairly hacky, is there a proper way to determine which identity the message is sent with?
  			if cachedData.AddressingMode == types.AddressingModeLID {
  				ownID = cli.getOwnLID()
-@@ -387,7 +409,7 @@
+@@ -387,7 +412,7 @@
  	defer cli.messageSendLock.Unlock()
 
  	// Peer message retries aren't implemented yet
@@ -122,7 +156,7 @@
  		err = cli.addRecentMessage(ctx, to, req.ID, message, nil)
  		if err != nil {
  			return
-@@ -408,7 +430,11 @@
+@@ -408,7 +433,11 @@
  	var data []byte
  	switch to.Server {
  	case types.GroupServer, types.BroadcastServer:
@@ -135,12 +169,10 @@
  	case types.DefaultUserServer, types.BotServer, types.HiddenUserServer:
  		if req.Peer {
  			data, err = cli.sendPeerMessage(ctx, to, req.ID, message, &resp.DebugTimings)
-@@ -830,8 +856,64 @@
- 		return "", nil, fmt.Errorf("failed to send message node: %w", err)
- 	}
+@@ -832,6 +861,62 @@
  	return phash, data, nil
-+}
-+
+ }
+
 +func (cli *Client) sendGroupHistoryDirect(
 +	ctx context.Context, ownID, group types.JID, req SendRequestExtra, message *waE2E.Message,
 +	timings *MessageDebugTimings, extraParams nodeExtraParams,
@@ -166,11 +198,11 @@
 +	phash := participantListHashV2(devices)
 +	node.Attrs["phash"] = phash
 +	start = time.Now()
-+	data, err := cli.sendNodeAndGetData(ctx, *node)
++	data, err := cli.sendNodeWithBeforeSend(ctx, *node, req.beforeGroupHistorySend)
 +	timings.Send = time.Since(start)
 +	return phash, data, err
- }
-
++}
++
 +func completeGroupHistoryNode(node *waBinary.Node, recipient, own types.JID) error {
 +	foundRecipient := false
 +	participants := node.GetChildByTag("participants")
@@ -200,7 +232,7 @@
  func (cli *Client) sendPeerMessage(
  	ctx context.Context,
  	to types.JID,
-@@ -989,6 +1071,8 @@
+@@ -989,6 +1074,8 @@
  		return "product"
  	case msg.InteractiveResponseMessage != nil:
  		return "native_flow_response"
@@ -209,7 +241,7 @@
  	default:
  		return ""
  	}
-@@ -1247,7 +1331,7 @@
+@@ -1247,7 +1334,7 @@
  		return
  	}
 
@@ -232,10 +264,12 @@
  	Suspended bool
 --- /dev/null
 +++ b/group_history_cirqle_test.go
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,79 @@
 +package whatsmeow
 +
 +import (
++	"context"
++	"errors"
 +	"testing"
 +
 +	waBinary "go.mau.fi/whatsmeow/binary"
@@ -243,6 +277,17 @@
 +	"go.mau.fi/whatsmeow/types"
 +	"google.golang.org/protobuf/proto"
 +)
++
++func TestGroupHistoryPreflightDoesNotClaimWithoutSocket(t *testing.T) {
++	var cli Client
++	_, err := cli.sendNodeWithBeforeSend(context.Background(), waBinary.Node{Tag: "message"}, func() error {
++		t.Fatal("claimed before checking the connection")
++		return nil
++	})
++	if !errors.Is(err, ErrNotConnected) {
++		t.Fatalf("expected disconnected error, got %v", err)
++	}
++}
 +
 +func TestGroupHistoryNodeRejectsUnexpectedDevices(t *testing.T) {
 +	own := types.NewJID("100", types.HiddenUserServer)

@@ -147,10 +147,12 @@ rechecks eligibility, including the WhatsApp login's authority to share and the
 recipient's current membership. It selects only eligible messages from before
 the observed join (valid for 24 hours) and uses recipient-scoped delivery in the
 WhatsApp SDK. If eligibility or delivery scope cannot be verified, do not send.
-Claim the observed join after the upload but before the addressed send. This
-allows another attempt after a failed upload but prevents a second send when
-the first send's outcome is ambiguous. The browser and relay bot never read the
-stored originals.
+Claim the observed join after the upload and recipient preparation, just
+before handing the addressed message to the socket. This allows another
+attempt after an upload or preparation failure but prevents a second send when
+the first send's outcome is ambiguous. The browser and relay bot never read
+the stored originals. Group-history failure logs include only the stage, a
+fixed reason, and a numeric error code when available.
 
 `build.sh` applies a narrow patch to a temporary copy of the pinned whatsmeow:
 group-history media support from [whatsmeow#1373], the provider's group setting,

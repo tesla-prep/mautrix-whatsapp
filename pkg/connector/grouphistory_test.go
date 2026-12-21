@@ -106,6 +106,7 @@ func TestGroupHistoryKeepsOnlyRecentMessagesForLoginAndGroup(t *testing.T) {
 type groupHistoryTestSDK struct {
 	info            types.GroupInfo
 	uploadErr       error
+	prepareErr      error
 	noticeErr       error
 	uploads         int
 	notices         int
@@ -124,7 +125,13 @@ func (s *groupHistoryTestSDK) UploadGroupHistory(context.Context, []byte) (whats
 	return whatsmeow.UploadResponse{}, s.uploadErr
 }
 
-func (s *groupHistoryTestSDK) SendGroupHistoryBundle(_ context.Context, _ types.JID, to types.JID, message *waE2E.Message) (whatsmeow.SendResponse, error) {
+func (s *groupHistoryTestSDK) SendGroupHistoryBundle(_ context.Context, _ types.JID, to types.JID, message *waE2E.Message, beforeSend func() error) (whatsmeow.SendResponse, error) {
+	if s.prepareErr != nil {
+		return whatsmeow.SendResponse{}, s.prepareErr
+	}
+	if err := beforeSend(); err != nil {
+		return whatsmeow.SendResponse{}, err
+	}
 	s.targets = append(s.targets, to)
 	s.historyReceiver = message.GetMessageHistoryBundle().GetMessageHistoryMetadata().GetHistoryReceivers()
 	return whatsmeow.SendResponse{}, nil
@@ -195,15 +202,22 @@ func TestShareGroupHistoryChecksEligibilityAndClaimsAfterUpload(t *testing.T) {
 		t.Fatalf("unexpected outcome on upload failure: %v, uploads=%d, targets=%v, notices=%d", uploadFailure, sdk.uploads, sdk.targets, sdk.notices)
 	}
 	sdk.uploadErr = nil
-	if err := client.shareGroupHistoryForJoin(ctx, sdk, group, target, now, joinedAt); err != nil {
-		t.Fatalf("retry after failed upload: %v", err)
+	sdk.prepareErr = errors.New("could not encrypt group history for the recipient")
+	prepareFailure := client.shareGroupHistoryForJoin(ctx, sdk, group, target, now, joinedAt)
+	if !errors.As(prepareFailure, &responseError) || responseError.StatusCode != http.StatusBadGateway ||
+		sdk.uploads != 2 || len(sdk.targets) != 0 || sdk.notices != 0 {
+		t.Fatalf("unexpected outcome on preparation failure: %v, uploads=%d, targets=%v, notices=%d", prepareFailure, sdk.uploads, sdk.targets, sdk.notices)
 	}
-	if sdk.uploads != 2 || len(sdk.targets) != 1 || sdk.targets[0] != target || sdk.notices != 1 ||
+	sdk.prepareErr = nil
+	if err := client.shareGroupHistoryForJoin(ctx, sdk, group, target, now, joinedAt); err != nil {
+		t.Fatalf("retry after pre-send failures: %v", err)
+	}
+	if sdk.uploads != 3 || len(sdk.targets) != 1 || sdk.targets[0] != target || sdk.notices != 1 ||
 		len(sdk.historyReceiver) != 1 || sdk.historyReceiver[0] != target.String() {
 		t.Fatalf("unexpected delivery: uploads=%d, targets=%v, receivers=%v, notices=%d", sdk.uploads, sdk.targets, sdk.historyReceiver, sdk.notices)
 	}
 	if err := client.shareGroupHistoryForJoin(ctx, sdk, group, target, now, joinedAt); !errors.Is(err, mautrix.MForbidden) ||
-		sdk.uploads != 2 || len(sdk.targets) != 1 {
+		sdk.uploads != 3 || len(sdk.targets) != 1 {
 		t.Fatalf("unexpected duplicate share: %v, uploads=%d, targets=%v", err, sdk.uploads, sdk.targets)
 	}
 }

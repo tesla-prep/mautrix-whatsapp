@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -35,7 +36,7 @@ const (
 type groupHistorySDK interface {
 	GetGroupInfo(context.Context, types.JID) (*types.GroupInfo, error)
 	UploadGroupHistory(context.Context, []byte) (whatsmeow.UploadResponse, error)
-	SendGroupHistoryBundle(context.Context, types.JID, types.JID, *waE2E.Message) (whatsmeow.SendResponse, error)
+	SendGroupHistoryBundle(context.Context, types.JID, types.JID, *waE2E.Message, func() error) (whatsmeow.SendResponse, error)
 	SendMessage(context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 	GroupHistoryAllowsMembers(*types.GroupInfo) bool
 }
@@ -250,15 +251,19 @@ func (wa *WhatsAppClient) shareGroupHistoryForJoin(ctx context.Context, sdk grou
 	}
 	uploaded, err := sdk.UploadGroupHistory(ctx, data)
 	if err != nil {
+		wa.logGroupHistoryFailure("upload", err)
 		return errWhatsAppRefused.WithMessage("WhatsApp refused the history upload")
 	}
-	claimed, err := history.Claim(ctx, login, groupID, joinID, joinedAt)
-	if err != nil {
-		return err
-	} else if !claimed {
-		return mautrix.MForbidden.WithMessage("This WhatsApp join is unavailable or has already been shared")
+	beforeSend := func() error {
+		claimed, err := history.Claim(ctx, login, groupID, joinID, joinedAt)
+		if err != nil {
+			return err
+		} else if !claimed {
+			return mautrix.MForbidden.WithMessage("This WhatsApp join is unavailable or has already been shared")
+		}
+		return nil
 	}
-	return wa.sendGroupHistory(ctx, sdk, group, member.JID.ToNonAD(), uploaded, oldest, len(rows))
+	return wa.sendGroupHistory(ctx, sdk, group, member.JID.ToNonAD(), uploaded, oldest, len(rows), beforeSend)
 }
 
 func (wa *WhatsAppClient) groupHistoryRecipient(ctx context.Context, sdk groupHistorySDK, group, target types.JID) (*types.GroupParticipant, error) {
@@ -310,7 +315,7 @@ func encodeGroupHistory(rows [][]byte) ([]byte, int64, error) {
 	return out.Bytes(), int64(bundle.Messages[0].GetMessageTimestamp()), nil
 }
 
-func (wa *WhatsAppClient) sendGroupHistory(ctx context.Context, sdk groupHistorySDK, group, recipient types.JID, uploaded whatsmeow.UploadResponse, oldest int64, count int) error {
+func (wa *WhatsAppClient) sendGroupHistory(ctx context.Context, sdk groupHistorySDK, group, recipient types.JID, uploaded whatsmeow.UploadResponse, oldest int64, count int, beforeSend func() error) error {
 	metadata := &waE2E.MessageHistoryMetadata{
 		HistoryReceivers: []string{recipient.String()}, MessageCount: proto.Int64(int64(count)),
 		OldestMessageTimestampInBundle: proto.Int64(oldest), OldestMessageTimestampInWindow: proto.Int64(oldest),
@@ -319,6 +324,7 @@ func (wa *WhatsAppClient) sendGroupHistory(ctx context.Context, sdk groupHistory
 	if _, err := rand.Read(secret); err != nil {
 		return err
 	}
+	stage := "prepare"
 	_, err := sdk.SendGroupHistoryBundle(ctx, group, recipient, &waE2E.Message{
 		MessageHistoryBundle: &waE2E.MessageHistoryBundle{
 			Mimetype: proto.String("application/protobuf"), FileSHA256: uploaded.FileSHA256,
@@ -326,15 +332,59 @@ func (wa *WhatsAppClient) sendGroupHistory(ctx context.Context, sdk groupHistory
 			MediaKeyTimestamp: proto.Int64(time.Now().Unix()), MessageHistoryMetadata: metadata,
 		},
 		MessageContextInfo: &waE2E.MessageContextInfo{MessageSecret: secret},
+	}, func() error {
+		if err := beforeSend(); err != nil {
+			stage = "claim"
+			return err
+		}
+		stage = "send"
+		return nil
 	})
 	if err != nil {
+		var responseError mautrix.RespError
+		if errors.As(err, &responseError) {
+			return responseError
+		}
+		wa.logGroupHistoryFailure(stage, err)
 		return errWhatsAppRefused.WithMessage("WhatsApp did not confirm sending the group history")
 	}
 	_, err = sdk.SendMessage(ctx, group, &waE2E.Message{
 		MessageHistoryNotice: &waE2E.MessageHistoryNotice{MessageHistoryMetadata: metadata},
 	})
 	if err != nil {
-		wa.Main.Bridge.Log.Warn().Msg("WhatsApp accepted group history but did not confirm the group notice")
+		wa.logGroupHistoryFailure("notice", err)
 	}
 	return nil
+}
+
+func (wa *WhatsAppClient) logGroupHistoryFailure(stage string, err error) {
+	var iqErr *whatsmeow.IQError
+	var providerCode int
+	var reason string
+	switch {
+	case errors.Is(err, context.Canceled):
+		reason = "cancelled"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, whatsmeow.ErrIQTimedOut), errors.Is(err, whatsmeow.ErrMessageTimedOut):
+		reason = "timeout"
+	case errors.Is(err, whatsmeow.ErrNotConnected), errors.Is(err, whatsmeow.ErrNotLoggedIn):
+		reason = "disconnected"
+	case errors.As(err, &iqErr):
+		reason, providerCode = "provider_query", iqErr.Code
+	case errors.Is(err, whatsmeow.ErrServerReturnedError):
+		reason = "provider_message"
+		_, _ = fmt.Sscanf(err.Error(), "server returned error %d", &providerCode)
+	case err.Error() == "could not encrypt group history for the recipient":
+		reason = "no_encrypted_recipient_device"
+	case err.Error() == "unexpected group history recipient device":
+		reason = "unexpected_recipient_device"
+	default:
+		reason = "other"
+		if stage == "upload" {
+			if n, _ := fmt.Sscanf(err.Error(), "upload failed with status code %d", &providerCode); n == 1 {
+				reason = "upload_http"
+			}
+		}
+	}
+	wa.Main.Bridge.Log.Warn().Str("stage", stage).Str("reason", reason).Int("provider_code", providerCode).
+		Msg("WhatsApp group history operation failed")
 }
