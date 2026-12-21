@@ -69,7 +69,7 @@ func (j *connectionJournal) enqueue(e connectionEvent) {
 	select {
 	case j.queue <- e:
 	default:
-		j.log.Warn().Any("incident", e).Msg("WhatsApp journal unavailable or full, event logged only")
+		j.log.Warn().EmbedObject(&e).Any("incident", e).Msg("WhatsApp journal unavailable or full, event logged only")
 	}
 }
 
@@ -79,11 +79,11 @@ func (j *connectionJournal) write(ctx context.Context, wa *WhatsAppConnector, e 
 	if s := e.LastSend; s != nil && !s.serverTime.IsZero() {
 		// Compare server timestamps, not the local send time. An equal timestamp
 		// cannot establish ordering within a single WhatsApp second.
-		found, err := wa.DB.HasEarlierMessage(ctx, wa.Bridge.ID, s.portal, s.serverTime)
+		earlier, err := wa.Bridge.DB.Message.GetLastPartAtOrBeforeTime(ctx, s.portal, s.serverTime.Add(-time.Nanosecond))
 		if err != nil {
 			j.log.Warn().Str("account_ref", e.Account).Msg("Could not check earlier portal history")
 		} else {
-			s.PriorHistory = &found
+			s.PriorHistory = new(earlier != nil)
 		}
 	}
 	payload, err := json.Marshal(e)
@@ -93,9 +93,9 @@ func (j *connectionJournal) write(ctx context.Context, wa *WhatsAppConnector, e 
 	}
 	err = wa.DB.InsertConnectionEvent(ctx, wa.Bridge.ID, e.Account, e.Session, e.At, e.Kind, string(payload))
 	if err != nil {
-		j.log.Error().Str("error_type", fmt.Sprintf("%T", err)).RawJSON("incident", payload).
+		j.log.Error().Str("error_type", fmt.Sprintf("%T", err)).EmbedObject(&e).RawJSON("incident", payload).
 			Msg("Failed to persist WhatsApp connection event")
 		return
 	}
-	j.log.Info().RawJSON("incident", payload).Msg("WhatsApp connection event")
+	j.log.Info().EmbedObject(&e).RawJSON("incident", payload).Msg("WhatsApp connection event")
 }

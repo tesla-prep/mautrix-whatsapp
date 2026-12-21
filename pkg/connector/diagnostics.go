@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -24,10 +25,10 @@ import (
 // Only allow-listed fields reach the journal. Never serialize a whatsmeow event,
 // an error string, a portal key, or a message ID.
 type connectionEvent struct {
-	Kind             string                  `json:"event"`
-	Account          string                  `json:"account_ref"`
-	Session          string                  `json:"session_ref"`
-	At               int64                   `json:"occurred_ms"`
+	Kind             string                  `json:"-"`
+	Account          string                  `json:"-"`
+	Session          string                  `json:"-"`
+	At               int64                   `json:"-"`
 	Before           status.BridgeStateEvent `json:"before,omitempty"`
 	After            status.BridgeStateEvent `json:"after"`
 	Code             *int                    `json:"code,omitempty"`
@@ -41,6 +42,11 @@ type connectionEvent struct {
 	LastSend         *sendSnapshot           `json:"last_send,omitempty"`
 	BridgeVersion    string                  `json:"bridge_version"`
 	WhatsmeowVersion string                  `json:"whatsmeow_version"`
+}
+
+// The row has these four as columns; logs get them as fields next to the details.
+func (e *connectionEvent) MarshalZerologObject(evt *zerolog.Event) {
+	evt.Str("event", e.Kind).Str("account_ref", e.Account).Str("session_ref", e.Session).Int64("occurred_ms", e.At)
 }
 
 type sendSnapshot struct {
