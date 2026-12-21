@@ -1,4 +1,4 @@
--- v11 (compatible with v3+): Record WhatsApp connection events across relinks
+-- v1: Record WhatsApp connection events across relinks
 
 CREATE TABLE whatsapp_connection_event (
     -- only: sqlite (line commented)

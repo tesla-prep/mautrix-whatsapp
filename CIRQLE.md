@@ -73,7 +73,8 @@ and deployed from `cirqle-agents/deploy/team-messenger/prod/compose.yaml`.
 ## WhatsApp connection diagnostics
 
 The bridge adds `whatsapp_connection_event` to its existing database on
-startup (WhatsApp schema v11). Events also appear in the `wa_journal`
+startup (CIRQLE schema v1 in `cirqle_whatsapp_version`, separate from
+upstream's `whatsapp_version`). Events also appear in the `wa_journal`
 component of the structured logs under `incident`. The journal survives a
 relink and has no automatic expiry. Restrict access to the database and logs.
 The first 16 hex digits of SHA-256 of the login ID (digits without `+`)

@@ -162,6 +162,10 @@ func (wa *WhatsAppConnector) Start(ctx context.Context) error {
 	if err != nil {
 		return bridgev2.DBUpgradeError{Err: err, Section: "whatsapp"}
 	}
+	err = wa.DB.Cirqle.Upgrade(ctx)
+	if err != nil {
+		return bridgev2.DBUpgradeError{Err: err, Section: "cirqle"}
+	}
 
 	err = wa.migrateToLIDDMs(ctx)
 	if err != nil {

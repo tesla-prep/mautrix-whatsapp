@@ -5,11 +5,13 @@ import (
 	"go.mau.fi/util/dbutil"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
+	"go.mau.fi/mautrix-whatsapp/pkg/connector/wadb/cirqleupgrades"
 	"go.mau.fi/mautrix-whatsapp/pkg/connector/wadb/upgrades"
 )
 
 type Database struct {
 	*dbutil.Database
+	Cirqle       *dbutil.Database
 	Conversation *ConversationQuery
 	Message      *MessageQuery
 	PollOption   *PollOptionQuery
@@ -19,9 +21,11 @@ type Database struct {
 }
 
 func New(bridgeID networkid.BridgeID, db *dbutil.Database, log zerolog.Logger) *Database {
+	cirqle := db.Child("cirqle_whatsapp_version", cirqleupgrades.Table, dbutil.ZeroLogger(log))
 	db = db.Child("whatsapp_version", upgrades.Table, dbutil.ZeroLogger(log))
 	return &Database{
 		Database: db,
+		Cirqle:   cirqle,
 		Conversation: &ConversationQuery{
 			BridgeID: bridgeID,
 			QueryHelper: dbutil.MakeQueryHelper(db, func(_ *dbutil.QueryHelper[*Conversation]) *Conversation {

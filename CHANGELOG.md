@@ -3,8 +3,8 @@
 ### Added
 
 * Added a persistent WhatsApp connection journal and structured diagnostic
-  logs for disconnects, restrictions and recovery. The bridge upgrades its
-  WhatsApp schema to v11 automatically. No configuration change is required.
+  logs for disconnects, restrictions and recovery. The bridge creates its
+  table automatically (CIRQLE schema v1). No configuration change is required.
 
 # v26.09
 
