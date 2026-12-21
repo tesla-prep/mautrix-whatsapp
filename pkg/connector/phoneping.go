@@ -114,7 +114,9 @@ func (wa *WhatsAppClient) phoneSeen(ts time.Time) {
 	}
 	hadBeenSeen := wa.PhoneRecentlySeen(false)
 	meta.PhoneLastSeen = jsontime.U(ts)
+	wa.diagnostics.phoneSeen(ts)
 	if !hadBeenSeen {
+		wa.recordConnectionEvent(connectionEvent{Kind: "phone_seen_again"})
 		isConnected := wa.IsLoggedIn() && wa.Client.IsConnected()
 		prevStateError := wa.UserLogin.BridgeState.GetPrev().Error
 		if prevStateError == WAPhoneOffline && isConnected {

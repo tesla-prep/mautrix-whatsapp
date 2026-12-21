@@ -1,0 +1,101 @@
+package connector
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"runtime/debug"
+	"sync"
+	"time"
+
+	"github.com/rs/zerolog"
+)
+
+// Keep SQLite waits out of the WhatsApp event handler. A single FIFO writer
+// keeps the order of events even if the login is replaced while it is busy.
+type connectionJournal struct {
+	mu     sync.Mutex
+	queue  chan connectionEvent
+	done   chan struct{}
+	cancel context.CancelFunc
+	log    zerolog.Logger
+}
+
+func (j *connectionJournal) start(wa *WhatsAppConnector) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	queue := make(chan connectionEvent, 64)
+	done := make(chan struct{})
+	j.queue, j.done, j.cancel = queue, done, cancel
+	j.log = wa.Bridge.Log.With().Str("component", "wa_journal").Logger()
+	version := "unknown"
+	if build, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range build.Deps {
+			if dep.Path == "go.mau.fi/whatsmeow" {
+				version = dep.Version
+				break
+			}
+		}
+	}
+	go func() {
+		defer close(done)
+		for e := range queue {
+			e.BridgeVersion, e.WhatsmeowVersion = wa.BridgeVersion, version
+			j.write(ctx, wa, e)
+		}
+	}()
+}
+
+func (j *connectionJournal) stop() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.queue == nil {
+		return
+	}
+	close(j.queue)
+	j.queue = nil
+	select {
+	case <-j.done:
+	case <-time.After(3 * time.Second):
+		j.log.Warn().Msg("Timed out flushing WhatsApp connection events")
+	}
+	j.cancel()
+}
+
+func (j *connectionJournal) enqueue(e connectionEvent) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	select {
+	case j.queue <- e:
+	default:
+		j.log.Warn().Any("incident", e).Msg("WhatsApp journal unavailable or full, event logged only")
+	}
+}
+
+func (j *connectionJournal) write(ctx context.Context, wa *WhatsAppConnector, e connectionEvent) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if s := e.LastSend; s != nil && !s.serverTime.IsZero() {
+		// Compare server timestamps, not the local send time. An equal timestamp
+		// cannot establish ordering within a single WhatsApp second.
+		found, err := wa.DB.HasEarlierMessage(ctx, wa.Bridge.ID, s.portal, s.serverTime)
+		if err != nil {
+			j.log.Warn().Str("account_ref", e.Account).Msg("Could not check earlier portal history")
+		} else {
+			s.PriorHistory = &found
+		}
+	}
+	payload, err := json.Marshal(e)
+	if err != nil {
+		j.log.Error().Str("account_ref", e.Account).Msg("Failed to encode WhatsApp connection event")
+		return
+	}
+	err = wa.DB.InsertConnectionEvent(ctx, wa.Bridge.ID, e.Account, e.Session, e.At, e.Kind, string(payload))
+	if err != nil {
+		j.log.Error().Str("error_type", fmt.Sprintf("%T", err)).RawJSON("incident", payload).
+			Msg("Failed to persist WhatsApp connection event")
+		return
+	}
+	j.log.Info().RawJSON("incident", payload).Msg("WhatsApp connection event")
+}

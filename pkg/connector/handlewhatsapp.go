@@ -79,12 +79,14 @@ func (wa *WhatsAppClient) handleWAEvent(rawEvt any) (success bool) {
 	log := wa.UserLogin.Log
 	ctx := log.WithContext(wa.Main.Bridge.BackgroundCtx)
 	wa.MC.OnWhatsAppEvent(rawEvt)
+	wa.observeConnectionEvent(rawEvt)
 
 	success = true
 	switch evt := rawEvt.(type) {
 	case *events.Message:
 		success = wa.handleWAMessage(ctx, evt)
 	case *events.Receipt:
+		wa.diagnostics.receipt(evt)
 		success = wa.handleWAReceipt(ctx, evt)
 	case *events.ChatPresence:
 		wa.handleWAChatPresence(ctx, evt)
@@ -193,6 +195,7 @@ func (wa *WhatsAppClient) handleWAEvent(rawEvt any) (success bool) {
 			Msg("Server sent number of events that were missed during downtime")
 	case *events.OfflineSyncCompleted:
 		if !wa.PhoneRecentlySeen(true) {
+			wa.recordConnectionEvent(connectionEvent{Kind: "phone_offline_warning"})
 			log.Info().
 				Int("evt_count", evt.Count).
 				Time("phone_last_seen", wa.UserLogin.Metadata.(*waid.UserLoginMetadata).PhoneLastSeen.Time).

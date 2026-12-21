@@ -70,6 +70,47 @@ and deployed from `cirqle-agents/deploy/team-messenger/prod/compose.yaml`.
   missing from the number picker, and the relay bot had nowhere to add its
   readers or the number's state.
 
+## WhatsApp connection diagnostics
+
+The bridge adds `whatsapp_connection_event` to its existing database on
+startup (WhatsApp schema v11). Events also appear in the `wa_journal`
+component of the structured logs under `incident`. The journal survives a
+relink and has no automatic expiry. Restrict access to the database and logs.
+The first 16 hex digits of SHA-256 of the login ID (digits without `+`)
+identify an account for correlation. This value is pseudonymous. The session
+reference also incorporates the companion device number and login time.
+
+To inspect the latest events, open the bridge database with SQLite in
+read-only mode and run the following query.
+
+```sql
+SELECT datetime(occurred_ms / 1000.0, 'unixepoch') AS utc,
+       account_ref, session_ref, event_type,
+       json_extract(details, '$.code') AS code,
+       json_extract(details, '$.on_connect') AS on_connect,
+       json_extract(details, '$.reachout_until_ms') AS restricted_until_ms,
+       json_extract(details, '$.last_send.outcome') AS last_send
+FROM whatsapp_connection_event
+ORDER BY rowid DESC LIMIT 30;
+```
+
+* A `device_removed` event means WhatsApp revoked a running session.
+  A `logged_out` event with code 401 during connection is a separate case.
+  Neither establishes why the session was revoked. Look for an explicit
+  `temporary_ban` or `reachout_timelock` event in the same session.
+* `before` and `after` describe the observed connection transitions.
+  `phone_offline_warning` is the bridge's estimate from the last phone signal.
+  A `connected` event records a successful connection, including startup.
+* The JSON details use Unix milliseconds. A failure snapshot may include
+  the last Matrix message attempt observed by this client in memory. An ACK
+  confirms server acceptance. Delivery and read times require matching
+  receipts. In groups these may come from just one member. Missing fields
+  mean evidence was unavailable at capture. `prior_history` checks for
+  strictly earlier rows in the same portal using the server timestamp.
+  Messages within the same second may be indistinguishable.
+* The writer runs asynchronously. A full queue or database failure falls
+  back to logging only. An abrupt shutdown may lose pending entries.
+
 ## Updating to a new upstream release
 
 ```sh
