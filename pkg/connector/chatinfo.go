@@ -357,7 +357,7 @@ func (wa *WhatsAppClient) wrapGroupInfo(ctx context.Context, info *types.GroupIn
 	return wrapped
 }
 
-func (wa *WhatsAppClient) wrapGroupInfoChange(ctx context.Context, evt *events.GroupInfo) *bridgev2.ChatInfoChange {
+func (wa *WhatsAppClient) wrapGroupInfoChange(ctx context.Context, evt *events.GroupInfo, historyInvite bool) *bridgev2.ChatInfoChange {
 	var changes *bridgev2.ChatInfo
 	if evt.Name != nil || evt.Topic != nil || evt.Ephemeral != nil || evt.Unlink != nil || evt.Link != nil {
 		changes = &bridgev2.ChatInfo{}
@@ -391,9 +391,13 @@ func (wa *WhatsAppClient) wrapGroupInfoChange(ctx context.Context, evt *events.G
 			MemberMap: make(map[networkid.UserID]bridgev2.ChatMember),
 		}
 		for _, userID := range evt.Join {
-			memberChanges.MemberMap[waid.MakeUserID(userID)] = bridgev2.ChatMember{
+			member := bridgev2.ChatMember{
 				EventSender: wa.makeEventSender(ctx, userID),
 			}
+			if historyInvite && !wa.IsOwnJID(userID) {
+				member.MemberEventExtra = map[string]any{groupHistoryJoinTSField: evt.Timestamp.UnixMilli()}
+			}
+			memberChanges.MemberMap[waid.MakeUserID(userID)] = member
 		}
 		for _, userID := range evt.Promote {
 			memberChanges.MemberMap[waid.MakeUserID(userID)] = bridgev2.ChatMember{

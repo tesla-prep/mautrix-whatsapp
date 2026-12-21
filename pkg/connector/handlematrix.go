@@ -121,6 +121,12 @@ func (wa *WhatsAppClient) handleConvertedMatrixMessage(ctx context.Context, msg 
 	if err != nil {
 		return nil, err
 	}
+	if msg.Portal.Disappear.Timer == 0 {
+		wa.recordGroupHistoryMessage(ctx, types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: chatJID, Sender: resp.Sender, IsFromMe: true, IsGroup: true},
+			ID:            req.ID, Timestamp: resp.Timestamp,
+		}, waMsg)
+	}
 	var pickedMessageID networkid.MessageID
 	if resp.Sender == wa.GetLID() {
 		pickedMessageID = wrappedMsgID2
@@ -278,6 +284,9 @@ func (wa *WhatsAppClient) HandleMatrixEdit(ctx context.Context, edit *bridgev2.M
 	resp, err := wa.Client.SendMessage(ctx, portalJID, convertedEdit, whatsmeow.SendRequestExtra{
 		ID: editID,
 	})
+	if err == nil {
+		wa.removeGroupHistoryMessage(ctx, portalJID, messageID.ID)
+	}
 	log.Trace().Any("response", resp).Msg("WhatsApp edit response")
 	return err
 }
@@ -303,6 +312,9 @@ func (wa *WhatsAppClient) HandleMatrixMessageRemove(ctx context.Context, msg *br
 	}
 
 	resp, err := wa.Client.SendMessage(ctx, portalJID, revokeMessage, extra)
+	if err == nil {
+		wa.removeGroupHistoryMessage(ctx, portalJID, messageID.ID)
+	}
 	log.Trace().Any("response", resp).Msg("WhatsApp delete response")
 	return err
 }

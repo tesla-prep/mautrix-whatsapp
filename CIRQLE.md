@@ -118,3 +118,70 @@ ORDER BY rowid DESC LIMIT 30;
 git fetch upstream --tags
 git rebase --onto vX.Y.Z <old tag> cirqle
 ```
+
+## Group message history (VLA-2268)
+
+Staff share recent, pre-join WhatsApp messages with one newcomer after an
+invite-link join. The recipient gets WhatsApp's native group history, not a DM,
+file, replay of ordinary group messages, or change to Matrix history visibility.
+
+| Record in `bridge.db` | Key | Data and owner |
+| --- | --- | --- |
+| Recent shareable group message | Bridge, WhatsApp login, group, sender, message ID | Original WhatsApp message and timestamp, kept by the bridge for that login. Index by login, group and message time. |
+| Invite-link join | Bridge, WhatsApp login, group, participant | WhatsApp join timestamp and one-time share state. The bridge records observed invite-link joins and removes eligibility on leave, expiry or a confirmed share. |
+
+Both tables belong to the login and use the separate `cirqle_whatsapp_version`
+migrations. No data is imported from Matrix or previous backups. Each login sees
+only what it observed for its own WhatsApp group. Keep the latest 100 eligible
+records per login and group for up to 14 days, with hourly cleanup. Share at
+most 25 from before the recipient joined.
+Remove a record on an observed edit or revoke and clear history when the login
+leaves the group or is removed. Do not store
+disappearing or view-once content, private and channel messages, media bytes as
+separate files, quotes whose original lifetime is unknown, or chat content in
+logs. Existing backups have their own retention.
+
+Element sends an explicit confirmation for the group and selected recipient
+through the same relay-bot authorization pattern as invite links. The bridge
+rechecks eligibility, including the WhatsApp login's authority to share and the
+recipient's current membership. It selects only eligible messages from before
+the observed join (valid for 24 hours) and uses recipient-scoped delivery in the
+WhatsApp SDK. If eligibility or delivery scope cannot be verified, do not send.
+Claim the observed join after the upload and recipient preparation, just
+before handing the addressed message to the socket. This allows another
+attempt after an upload or preparation failure but prevents a second send when
+the first send's outcome is ambiguous. The browser and relay bot never read
+the stored originals. Group-history failure logs include only the stage, a
+fixed reason, and a numeric error code when available.
+
+`build.sh` applies a narrow patch to a temporary copy of the pinned whatsmeow:
+group-history media support from [whatsmeow#1373], the provider's group setting,
+and the recipient-scoped send pattern from [WazzapClients] and [Baileys]. The
+patch exposes only the group-history bundle operation, not a general targeted
+group send.
+Ordinary `go build` without the patched SDK leaves history capture and sending
+unavailable. `sh ./with-whatsmeow.sh go test -tags goolm ./pkg/connector/... go.mau.fi/whatsmeow`
+exercises the same SDK as the CIRQLE build. Confirm delivery and visibility on
+an actual WhatsApp recipient before release.
+
+An older image can open schema v2 but does not run expiry cleanup. To roll back
+to v1, stop the bridge, take and verify the usual database backup, and confirm
+that `SELECT version FROM cirqle_whatsapp_version;` returns exactly one row
+with `2`. Run the following in a SQL client that aborts on error (for example
+`sqlite3 -bail`), then start the old bridge. It deletes the retained history and
+join state, not the upstream WhatsApp tables or the v1 connection journal.
+
+```sql
+BEGIN;
+DROP TABLE whatsapp_group_history_join;
+DROP TABLE whatsapp_group_history_message;
+UPDATE cirqle_whatsapp_version SET version = 1, compat = 1;
+COMMIT;
+```
+
+Upgrading again recreates the empty tables; history and joins are not rebuilt
+retroactively.
+
+[whatsmeow#1373]: https://github.com/tulir/whatsmeow/pull/1373
+[WazzapClients]: https://github.com/Chomosuke9/WazzapClients/blob/v0.60.0/patches/hypermeow.patch
+[Baileys]: https://github.com/WhiskeySockets/Baileys/pull/3033

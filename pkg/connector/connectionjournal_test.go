@@ -60,8 +60,8 @@ func TestConnectionJournalMigration(t *testing.T) {
 	if err := raw.QueryRow(ctx, "SELECT version FROM cirqle_whatsapp_version").Scan(&cirqle); err != nil {
 		t.Fatal(err)
 	}
-	if upstream != len(wa.DB.UpgradeTable) || cirqle != 1 {
-		t.Errorf("whatsapp_version=%d (want upstream's %d), cirqle_whatsapp_version=%d (want 1)", upstream, len(wa.DB.UpgradeTable), cirqle)
+	if upstream != len(wa.DB.UpgradeTable) || cirqle != 2 {
+		t.Errorf("whatsapp_version=%d (want upstream's %d), cirqle_whatsapp_version=%d (want 2)", upstream, len(wa.DB.UpgradeTable), cirqle)
 	}
 	if _, err := raw.Exec(ctx, "SELECT event_type, details FROM whatsapp_connection_event"); err != nil {
 		t.Fatalf("journal table: %v", err)
