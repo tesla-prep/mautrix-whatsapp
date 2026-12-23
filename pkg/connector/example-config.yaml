@@ -10,6 +10,12 @@ proxy: null
 # Optional explicit routes keyed by login ID (digits) or owner MXID (also used for QR).
 # A login route takes precedence over the owner route and global proxy settings.
 login_proxies: {}
+# Independent route for global WhatsApp version checks. A URL or "login:<digits>".
+bridge_proxy: null
+# Optional Linux container TUN mode. Requires the tunnel Compose overlay and static SOCKS5 routes.
+proxy_tunnel: false
+# Public DNS server IP to query inside the selected tunnel. Required in TUN mode.
+tunnel_dns: null
 # Login IDs excluded from periodic channel refresh. Live events are unaffected.
 newsletter_sync_disabled: []
 # The refresh timer adds up to 15 minutes of jitter in either direction.

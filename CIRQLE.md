@@ -82,6 +82,12 @@ service owner. `proxy_only_login` explicitly allows direct authenticated
 connections. The first client uses its selected route to check the web
 version, or keeps the cached version if routes exist but none applies.
 
+Set `network.bridge_proxy` to an independent URL or `login:<digits>` to
+choose a specific route for the shared WhatsApp version check. Leave it
+unset to retain the previous selection. To route TCP, UDP and DNS through
+the Linux container tunnel, see [WhatsApp routing and diagnostics](WHATSAPP-SESSION-GUARDS.md).
+Tunnel mode has stricter validation and requires the optional deployment overlay.
+
 Phone-code pairing uses the configured browser and OS where supported.
 Unrecognised values fall back to Chrome and Linux for this protocol step.
 Set `newsletter_sync_interval` to a duration such as `4h` and list quoted

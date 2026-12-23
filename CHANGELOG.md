@@ -1,3 +1,9 @@
+## [26.12.0]
+
+### Added
+
+* Added optional Linux TUN routing for WhatsApp logins and a separate bridge proxy. This mode requires static SOCKS5 routes with UDP support, sing-box, a TUN device and a dedicated container network namespace. An unmapped login cannot connect in tunnel mode.
+
 ## [26.11.0]
 
 ### Added

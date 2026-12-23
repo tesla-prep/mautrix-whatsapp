@@ -11,6 +11,7 @@ import (
 	"go.mau.fi/util/dbutil"
 	_ "go.mau.fi/util/dbutil/litestream"
 	"go.mau.fi/util/jsontime"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"maunium.net/go/mautrix/bridgev2"
@@ -85,6 +86,52 @@ func TestConnectionRoutes(t *testing.T) {
 	}
 	if _, err := parseProxy("bad://private.invalid"); err == nil || strings.Contains(err.Error(), "private") {
 		t.Fatal("expected a redacted proxy error")
+	}
+}
+
+func TestTunnelRoutes(t *testing.T) {
+	const owner = "@owner:test"
+	cfg := Config{
+		ProxyTunnel: true, TunnelDNS: "1.1.1.1", BridgeProxy: "login:123",
+		LoginProxies: map[string]string{"456": "socks5://192.0.2.2:1080", "123": "socks5://192.0.2.1:1080", owner: "socks5://192.0.2.1:1080"},
+	}
+	raw, err := cfg.bridgeProxyURL()
+	if err != nil || raw != cfg.LoginProxies["123"] {
+		t.Fatal("incorrect bridge proxy")
+	}
+	config, addresses, err := cfg.tunnelPlan()
+	again, _, err2 := cfg.tunnelPlan()
+	if err != nil || err2 != nil || string(config) != string(again) || strings.Count(string(addresses), "\n") != 3 || cfg.tunnelSources["123"] == cfg.tunnelSources["456"] {
+		t.Fatalf("unstable tunnel routes: %v %v", err, err2)
+	}
+	t.Setenv("WA_TUNNEL_PLAN", "wrong")
+	if cfg.validateTunnel() == nil {
+		t.Fatal("missing or mismatched router accepted")
+	}
+	client := &whatsmeow.Client{}
+	if err := cfg.setLoginTunnel(client, proxyLogin, "999", owner); err == nil {
+		t.Fatal("unmapped login used the owner route")
+	}
+	if err := cfg.setLoginTunnel(client, proxyLogin, "", owner); err != nil {
+		t.Fatal(err)
+	}
+	if !client.PrePairCallback(types.NewJID("123", types.DefaultUserServer), "", "") ||
+		client.PrePairCallback(types.NewJID("456", types.DefaultUserServer), "", "") {
+		t.Fatal("QR route mismatch")
+	}
+	cfg.ProxyOnlyLogin = true
+	if _, _, err := cfg.tunnelPlan(); err == nil {
+		t.Fatal("accepted login-only tunnel")
+	}
+	cfg.ProxyOnlyLogin = false
+	cfg.BridgeProxy = "login:999"
+	if _, _, err := cfg.tunnelPlan(); err == nil {
+		t.Fatal("accepted unknown default route")
+	}
+	for _, bad := range []string{"http://192.0.2.1:80", "socks5://unresolved.invalid:1080", "socks5://192.0.2.1:0", "socks5://private@192.0.2.1:1234"} {
+		if _, err := tunnelOutbound(bad, "test"); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatal("expected redacted tunnel error")
+		}
 	}
 }
 

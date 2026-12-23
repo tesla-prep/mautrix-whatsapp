@@ -78,6 +78,19 @@ const (
 )
 
 func (wa *WhatsAppConnector) updateProxy(ctx context.Context, client *whatsmeow.Client, purpose proxyPurpose, login, owner string) error {
+	if wa.Config.ProxyTunnel {
+		if purpose == proxyLogin {
+			if err := wa.Config.setLoginTunnel(client, purpose, login, owner); err != nil {
+				return err
+			}
+		} else if _, ok := wa.Config.tunnelSources[login]; !ok {
+			return errors.New("missing dedicated WhatsApp tunnel route")
+		}
+		if purpose != proxyBackground {
+			wa.firstClientConnectOnce.Do(func() { wa.onFirstClientConnect(nil) })
+		}
+		return nil
+	}
 	if wa.Config.ProxyOnlyLogin && purpose != proxyLogin {
 		if purpose == proxyConnect {
 			wa.firstClientConnectOnce.Do(func() { wa.onFirstClientConnect(nil) })

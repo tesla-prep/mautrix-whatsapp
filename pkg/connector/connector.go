@@ -218,27 +218,34 @@ func (wa *WhatsAppConnector) onFirstClientConnect(route *url.URL) {
 	meclCtx, cancel := context.WithCancel(ctx)
 	wa.stopMediaEditCacheLoop.Store(&cancel)
 	go wa.mediaEditCacheExpireLoop(meclCtx)
-	// The version is global. An unmapped first login must not perform a
-	// direct lookup when another login requires an explicit route.
-	if route == nil && (len(wa.Config.LoginProxies) > 0 || wa.Config.Proxy != "" || wa.Config.GetProxyURL != "") {
-		wa.Bridge.Log.Debug().Msg("Using cached WhatsApp web version without a proxy route")
-		return
+	var tr *http.Transport
+	if wa.Config.ProxyTunnel {
+		tr = wa.Config.tunnelTransport(tunnelSource{})
+	} else {
+		if raw, err := wa.Config.bridgeProxyURL(); err != nil {
+			wa.Bridge.Log.Error().Msg("Invalid bridge proxy, using cached version")
+			return
+		} else if raw != "" {
+			route, err = parseProxy(raw)
+			if err != nil {
+				return
+			}
+		}
+		if route == nil && (len(wa.Config.LoginProxies) > 0 || wa.Config.Proxy != "" || wa.Config.GetProxyURL != "") {
+			wa.Bridge.Log.Debug().Msg("Using cached WhatsApp web version without a proxy route")
+			return
+		}
+		tr = &http.Transport{
+			DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 5 * time.Second, ForceAttemptHTTP2: true,
+		}
+		if route != nil {
+			tr.Proxy = http.ProxyURL(route)
+		}
 	}
+	defer tr.CloseIdleConnections()
 	wa.Bridge.Log.Debug().Msg("Fetching latest WhatsApp web version number")
-	var proxy func(*http.Request) (*url.URL, error)
-	if route != nil {
-		proxy = http.ProxyURL(route)
-	}
-	ver, err := whatsmeow.GetLatestVersion(ctx, &http.Client{
-		Transport: &http.Transport{
-			Proxy:                 proxy,
-			DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-			TLSHandshakeTimeout:   5 * time.Second,
-			ResponseHeaderTimeout: 5 * time.Second,
-			ForceAttemptHTTP2:     true,
-		},
-		Timeout: 10 * time.Second,
-	})
+	ver, err := whatsmeow.GetLatestVersion(ctx, &http.Client{Transport: tr, Timeout: 10 * time.Second})
 	if err != nil {
 		wa.Bridge.Log.Err(err).Msg("Failed to get latest WhatsApp web version number")
 	} else {

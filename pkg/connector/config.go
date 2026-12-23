@@ -3,6 +3,7 @@ package connector
 import (
 	_ "embed"
 	"fmt"
+	"os"
 	"strings"
 	"text/template"
 	"time"
@@ -29,6 +30,10 @@ type Config struct {
 	OSName      string `yaml:"os_name"`
 	BrowserName string `yaml:"browser_name"`
 
+	BridgeProxy            string `yaml:"bridge_proxy"`
+	ProxyTunnel            bool   `yaml:"proxy_tunnel"`
+	TunnelDNS              string `yaml:"tunnel_dns"`
+	tunnelSources          map[string]tunnelSource
 	LoginProxies           map[string]string `yaml:"login_proxies"`
 	NewsletterSyncDisabled []string          `yaml:"newsletter_sync_disabled"`
 	NewsletterSyncInterval time.Duration     `yaml:"newsletter_sync_interval"`
@@ -94,6 +99,17 @@ func (c *Config) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func (c *Config) PostProcess() error {
+	if _, err := c.bridgeProxyURL(); err != nil {
+		return err
+	}
+	if !c.ProxyTunnel && (os.Getenv("WA_REQUIRE_TUNNEL") == "true" || os.Getenv("WA_TUNNEL_PLAN") != "") {
+		return fmt.Errorf("container requires network.proxy_tunnel=true")
+	}
+	if c.ProxyTunnel {
+		if err := c.validateTunnel(); err != nil {
+			return err
+		}
+	}
 	if c.NewsletterSyncInterval < 0 {
 		return fmt.Errorf("newsletter_sync_interval must be non-negative")
 	}
@@ -124,6 +140,9 @@ func upgradeConfig(helper up.Helper) {
 
 	helper.Copy(up.Str|up.Null, "proxy")
 	helper.Copy(up.Map, "login_proxies")
+	helper.Copy(up.Str|up.Null, "bridge_proxy")
+	helper.Copy(up.Bool, "proxy_tunnel")
+	helper.Copy(up.Str|up.Null, "tunnel_dns")
 	helper.Copy(up.List, "newsletter_sync_disabled")
 	helper.Copy(up.Str|up.Int, "newsletter_sync_interval")
 	helper.Copy(up.Str|up.Null, "get_proxy_url")

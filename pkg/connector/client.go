@@ -76,7 +76,15 @@ func (wa *WhatsAppConnector) LoadUserLogin(ctx context.Context, login *bridgev2.
 
 	if w.Device != nil {
 		log := w.UserLogin.Log.With().Str("component", "whatsmeow").Logger()
-		w.Client = whatsmeow.NewClient(w.Device, waLog.Zerolog(log))
+		client := whatsmeow.NewClient(w.Device, waLog.Zerolog(log))
+		// Pin the transports before exposing the client to media or background
+		// work. Reconnecting must not replace a transport already in use.
+		if wa.Config.ProxyTunnel {
+			if err := wa.Config.setLoginTunnel(client, proxyConnect, string(login.ID), string(login.UserMXID)); err != nil {
+				return err
+			}
+		}
+		w.Client = client
 		w.Client.AddEventHandlerWithSuccessStatus(w.handleWAEvent)
 		w.Client.SynchronousAck = true
 		w.Client.EnableDecryptedEventBuffer = wa.Bridge.Config.PortalEventBuffer == 0
