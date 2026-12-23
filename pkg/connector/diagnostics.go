@@ -36,6 +36,7 @@ type connectionEvent struct {
 	BanReason        *int                    `json:"ban_reason,omitempty"`
 	BanUntil         int64                   `json:"ban_until_ms,omitempty"`
 	Restricted       *bool                   `json:"reachout_active,omitempty"`
+	EnforcementType  string                  `json:"enforcement_type,omitempty"`
 	RestrictedUntil  int64                   `json:"reachout_until_ms,omitempty"`
 	SessionAge       int64                   `json:"session_age_ms,omitempty"`
 	PhoneSeen        int64                   `json:"phone_last_seen_ms,omitempty"`
@@ -71,6 +72,7 @@ type connectionDiagnostics struct {
 	mu                            sync.Mutex
 	account, session              string
 	login, phone, restrictedUntil time.Time
+	enforcementType               string
 	state                         status.BridgeStateEvent
 	last                          *sendSnapshot
 }
@@ -79,6 +81,7 @@ func (d *connectionDiagnostics) init(id networkid.UserLoginID, meta *waid.UserLo
 	account := sha256.Sum256([]byte(id))
 	session := sha256.Sum256(fmt.Appendf(nil, "%s:%d:%d", id, meta.WADeviceID, meta.LoggedInAt.Unix()))
 	d.account, d.session = fmt.Sprintf("%x", account[:8]), fmt.Sprintf("%x", session[:8])
+	d.enforcementType = meta.ReachoutEnforcement
 	d.login, d.phone, d.restrictedUntil = meta.LoggedInAt.Time, meta.PhoneLastSeen.Time, meta.ReachoutTimelockUntil
 }
 
@@ -121,6 +124,7 @@ func (wa *WhatsAppClient) observeConnectionEvent(raw any) {
 		}
 	case *events.NotifyAccountReachoutTimelock:
 		e.Kind, e.Restricted = "reachout_timelock", new(evt.IsActive)
+		e.EnforcementType = evt.EnforcementType
 		if evt.IsActive && !evt.TimeEnforcementEnds.IsZero() {
 			e.RestrictedUntil = evt.TimeEnforcementEnds.UnixMilli()
 		}
@@ -162,7 +166,9 @@ func (wa *WhatsAppClient) recordConnectionEvent(e connectionEvent) {
 	d.state = e.After
 	if e.Restricted != nil {
 		d.restrictedUntil = time.UnixMilli(e.RestrictedUntil)
+		d.enforcementType = e.EnforcementType
 	} else if d.restrictedUntil.After(now) {
+		e.EnforcementType = d.enforcementType
 		e.Restricted = new(true)
 		e.RestrictedUntil = d.restrictedUntil.UnixMilli()
 	}

@@ -394,7 +394,10 @@ func (wa *WhatsAppClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.
 		err = wa.updatePresence(ctx, types.PresenceAvailable)
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to set presence on typing")
+			return nil
 		}
+	} else if presence := wa.lastPresence.Load(); presence == nil || *presence != types.PresenceAvailable {
+		return nil
 	}
 	return wa.Client.SendChatPresence(ctx, portalJID, chatPresence, mediaPresence)
 }

@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -38,8 +39,8 @@ import (
 const (
 	// The first channel sync waits for the connection and the history sync to settle.
 	newsletterSyncDelay = 2 * time.Minute
-	// Channel posts normally arrive as messages; the hourly sync catches up on any that didn't.
-	newsletterSyncInterval = time.Hour
+	// Channel posts normally arrive as messages; the periodic sync catches up on any that didn't.
+	newsletterSyncInterval = 4 * time.Hour
 	// At most this many channels of a login get rooms.
 	maxSyncedNewsletters = 100
 	// At most this many posts are fetched for a channel at a time, newest first.
@@ -50,10 +51,15 @@ const (
 // or follows a room (CIRQLE): history syncs never list channels, so the bridge
 // only opened one when a post or a join arrived while it was running.
 func (wa *WhatsAppClient) newsletterSyncLoop(ctx context.Context) {
-	if wa.disableNewsletter {
+	if wa.disableNewsletter || slices.Contains(wa.Main.Config.NewsletterSyncDisabled, string(wa.UserLogin.ID)) {
 		return
 	}
-	timer := time.NewTimer(newsletterSyncDelay)
+	interval := wa.Main.Config.NewsletterSyncInterval
+	if interval <= 0 {
+		interval = newsletterSyncInterval
+	}
+	jitter := min(15*time.Minute, interval/4)
+	timer := time.NewTimer(newsletterSyncDelay + rand.N(jitter+1))
 	defer timer.Stop()
 	for {
 		select {
@@ -64,7 +70,7 @@ func (wa *WhatsAppClient) newsletterSyncLoop(ctx context.Context) {
 		if cli := wa.Client; cli != nil && cli.IsLoggedIn() {
 			wa.syncNewsletters(ctx)
 		}
-		timer.Reset(newsletterSyncInterval)
+		timer.Reset(interval - jitter + rand.N(2*jitter+1))
 	}
 }
 

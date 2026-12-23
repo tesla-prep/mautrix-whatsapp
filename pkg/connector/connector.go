@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -212,11 +213,25 @@ func (wa *WhatsAppConnector) onFirstBackgroundConnect() {
 	store.SetWAVersion(ver)
 }
 
-func (wa *WhatsAppConnector) onFirstClientConnect() {
-	wa.Bridge.Log.Debug().Msg("Fetching latest WhatsApp web version number")
+func (wa *WhatsAppConnector) onFirstClientConnect(route *url.URL) {
 	ctx := wa.Bridge.BackgroundCtx
+	meclCtx, cancel := context.WithCancel(ctx)
+	wa.stopMediaEditCacheLoop.Store(&cancel)
+	go wa.mediaEditCacheExpireLoop(meclCtx)
+	// The version is global. An unmapped first login must not perform a
+	// direct lookup when another login requires an explicit route.
+	if route == nil && (len(wa.Config.LoginProxies) > 0 || wa.Config.Proxy != "" || wa.Config.GetProxyURL != "") {
+		wa.Bridge.Log.Debug().Msg("Using cached WhatsApp web version without a proxy route")
+		return
+	}
+	wa.Bridge.Log.Debug().Msg("Fetching latest WhatsApp web version number")
+	var proxy func(*http.Request) (*url.URL, error)
+	if route != nil {
+		proxy = http.ProxyURL(route)
+	}
 	ver, err := whatsmeow.GetLatestVersion(ctx, &http.Client{
 		Transport: &http.Transport{
+			Proxy:                 proxy,
 			DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 			TLSHandshakeTimeout:   5 * time.Second,
 			ResponseHeaderTimeout: 5 * time.Second,
@@ -234,9 +249,6 @@ func (wa *WhatsAppConnector) onFirstClientConnect() {
 		store.SetWAVersion(*ver)
 		wa.Bridge.DB.KV.Set(ctx, kvWAVersion, ver.String())
 	}
-	meclCtx, cancel := context.WithCancel(ctx)
-	wa.stopMediaEditCacheLoop.Store(&cancel)
-	go wa.mediaEditCacheExpireLoop(meclCtx)
 }
 
 func (wa *WhatsAppConnector) GenerateTransactionID(_ id.UserID, _ id.RoomID, _ event.Type) networkid.RawTransactionID {

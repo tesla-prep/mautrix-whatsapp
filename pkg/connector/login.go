@@ -143,16 +143,11 @@ const LoginConnectWait = 30 * time.Second
 const LoginPairPhoneWait = 30 * time.Second
 
 func (wl *WALogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
-	wl.Main.firstClientConnectOnce.Do(wl.Main.onFirstClientConnect)
 	device := wl.Main.DeviceStore.NewDevice()
 	wl.Client = whatsmeow.NewClient(device, waLog.Zerolog(wl.Log))
 	wl.Client.EnableAutoReconnect = false
 	wl.Client.DisableLoginAutoReconnect = true
 	wl.EventHandlerID = wl.Client.AddEventHandler(wl.handleEvent)
-	if err := wl.Main.updateProxy(ctx, wl.Client, true); err != nil {
-		return nil, err
-	}
-
 	if wl.PhoneCode {
 		return &bridgev2.LoginStep{
 			Type:   bridgev2.LoginStepTypeUserInput,
@@ -166,6 +161,9 @@ func (wl *WALogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 				}},
 			},
 		}, nil
+	}
+	if err := wl.Main.updateProxy(ctx, wl.Client, proxyLogin, "", string(wl.User.MXID)); err != nil {
+		return nil, err
 	}
 	err := wl.Client.Connect()
 	if err != nil {
@@ -198,6 +196,15 @@ func (wl *WALogin) StartWithOverride(ctx context.Context, old *bridgev2.UserLogi
 }
 
 func (wl *WALogin) SubmitUserInput(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
+	phone := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, input["phone_number"])
+	if err := wl.Main.updateProxy(ctx, wl.Client, proxyLogin, phone, string(wl.User.MXID)); err != nil {
+		return nil, err
+	}
 	err := wl.Client.Connect()
 	if err != nil {
 		wl.Log.Err(err).Msg("Failed to connect to WhatsApp for phone code login")
@@ -212,7 +219,8 @@ func (wl *WALogin) SubmitUserInput(ctx context.Context, input map[string]string)
 	}
 	pairCtx, cancelPair := context.WithTimeout(ctx, LoginPairPhoneWait)
 	defer cancelPair()
-	pairingCode, err := wl.Client.PairPhone(pairCtx, input["phone_number"], true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+	kind, label := wl.Main.Config.pairingClient()
+	pairingCode, err := wl.Client.PairPhone(pairCtx, input["phone_number"], true, kind, label)
 	if err != nil {
 		wl.Log.Err(err).Msg("Failed to request phone code login")
 		if errors.Is(err, whatsmeow.ErrPhoneNumberTooShort) {
@@ -488,4 +496,27 @@ func (wl *WALogin) Cancel() {
 	wl.Closed.Store(true)
 	wl.Client.RemoveEventHandler(wl.EventHandlerID)
 	wl.Client.Disconnect()
+}
+
+// PairPhone validates a small set of browser and OS labels. The generic
+// DeviceProps name is not a valid OS label, so keep the SDK-compatible default.
+func (c *Config) pairingClient() (whatsmeow.PairClientType, string) {
+	kind, browser := whatsmeow.PairClientChrome, "Chrome"
+	switch strings.ToLower(c.BrowserName) {
+	case "firefox":
+		kind, browser = whatsmeow.PairClientFirefox, "Firefox"
+	case "safari":
+		kind, browser = whatsmeow.PairClientSafari, "Safari"
+	case "edge":
+		kind, browser = whatsmeow.PairClientEdge, "Edge"
+	case "opera":
+		kind, browser = whatsmeow.PairClientOpera, "Opera"
+	}
+	osName := c.OSName
+	switch osName {
+	case "Linux", "Windows", "Mac OS":
+	default:
+		osName = "Linux"
+	}
+	return kind, browser + " (" + osName + ")"
 }

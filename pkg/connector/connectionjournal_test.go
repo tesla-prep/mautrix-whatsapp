@@ -16,6 +16,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/status"
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/connector/wadb"
@@ -45,6 +46,46 @@ func newJournalTestConnector(t *testing.T) (*WhatsAppConnector, *dbutil.Database
 		t.Fatal(err)
 	}
 	return wa, raw
+}
+
+func TestConnectionState(t *testing.T) {
+	if logoutError(events.ConnectFailureLoggedOut, true) != WALoginRejected ||
+		logoutError(events.ConnectFailureLoggedOut, false) != WALoggedOut ||
+		logoutError(events.ConnectFailureMainDeviceGone, true) != WAMainDeviceGone {
+		t.Fatal("incorrect logout classification")
+	}
+	meta := &waid.UserLoginMetadata{LogoutOnConnect: new(false), ReachoutTimelockUntil: time.Now().Add(time.Hour), ReachoutEnforcement: "RESTRICT_ALL_COMPANIONS"}
+	cli := &WhatsAppClient{UserLogin: &bridgev2.UserLogin{UserLogin: &database.UserLogin{Metadata: meta}}}
+	state := cli.FillBridgeState(status.BridgeState{StateEvent: status.StateBadCredentials})
+	if state.Info["on_connect"] != false || state.Info["enforcement_type"] != meta.ReachoutEnforcement {
+		t.Fatal("missing connection details")
+	}
+	meta.ReachoutTimelockUntil = time.Now().Add(-time.Minute)
+	state = cli.FillBridgeState(state)
+	if state.Info["reachout_timelock_until"] != nil || state.Info["enforcement_type"] != nil {
+		t.Fatal("expired restriction exposed")
+	}
+}
+
+func TestConnectionRoutes(t *testing.T) {
+	const owner = "@owner:test"
+	wa := &WhatsAppConnector{Config: Config{
+		Proxy:        "https://default.invalid",
+		LoginProxies: map[string]string{"123": "socks5://number.invalid:1080", owner: "http://owner.invalid"},
+	}}
+	for _, tc := range []struct{ login, mxid, want string }{
+		{"+123", owner, "socks5://number.invalid:1080"},
+		{"", owner, "http://owner.invalid"},
+		{"456", "", wa.Config.Proxy},
+	} {
+		got, err := wa.getProxy(t.Context(), "login", tc.login, tc.mxid)
+		if err != nil || got != tc.want {
+			t.Fatal("wrong connection route")
+		}
+	}
+	if _, err := parseProxy("bad://private.invalid"); err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatal("expected a redacted proxy error")
+	}
 }
 
 func TestConnectionJournalMigration(t *testing.T) {
@@ -84,7 +125,9 @@ func TestConnectionJournalWritesNoIdentifiers(t *testing.T) {
 	}}
 	send := cli.diagnostics.startSend(msg, types.NewJID(chatID, types.GroupServer), msgID)
 	cli.diagnostics.finishSend(send, time.Now(), nil)
+	cli.observeConnectionEvent(&events.NotifyAccountReachoutTimelock{IsActive: true, EnforcementType: "RESTRICT_ALL_COMPANIONS", TimeEnforcementEnds: jsontime.UnixString(jsontime.U(time.Now().Add(time.Hour)))})
 	cli.observeConnectionEvent(&events.LoggedOut{Reason: events.ConnectFailureLoggedOut})
+	cli.observeConnectionEvent(&events.LoggedOut{Reason: events.ConnectFailureLoggedOut, OnConnect: true})
 	cli.observeConnectionEvent(&events.TemporaryBan{Code: 101, Expire: time.Hour})
 	cli.observeConnectionEvent(&events.Disconnected{})
 	wa.journal.stop()
@@ -106,11 +149,17 @@ func TestConnectionJournalWritesNoIdentifiers(t *testing.T) {
 				t.Errorf("%s row contains %q: %s", kind, forbidden, details)
 			}
 		}
+		if kind == "reachout_timelock" && !strings.Contains(details, `"enforcement_type":"RESTRICT_ALL_COMPANIONS"`) {
+			t.Errorf("missing enforcement type: %s", details)
+		}
+		if kind == "logged_out" && !strings.Contains(details, `"on_connect":true`) {
+			t.Errorf("missing handshake flag: %s", details)
+		}
 		if kind == "device_removed" && !strings.Contains(details, `"prior_history":false`) {
 			t.Errorf("device_removed row lacks the last send's history check: %s", details)
 		}
 	}
-	if want := "connected,device_removed,temporary_ban,disconnected"; strings.Join(kinds, ",") != want {
+	if want := "connected,reachout_timelock,device_removed,logged_out,temporary_ban,disconnected"; strings.Join(kinds, ",") != want {
 		t.Errorf("events = %v, want %s", kinds, want)
 	}
 }

@@ -43,6 +43,7 @@ import (
 
 const (
 	WANotLoggedIn      status.BridgeStateErrorCode = "wa-not-logged-in"
+	WALoginRejected    status.BridgeStateErrorCode = "wa-login-rejected"
 	WALoggedOut        status.BridgeStateErrorCode = "wa-logged-out"
 	WAMainDeviceGone   status.BridgeStateErrorCode = "wa-main-device-gone"
 	WAUnknownLogout    status.BridgeStateErrorCode = "wa-unknown-logout"
@@ -60,6 +61,7 @@ const (
 
 func init() {
 	status.BridgeStateHumanErrors.Update(status.BridgeStateErrorMap{
+		WALoginRejected:    "WhatsApp rejected the login. Check the primary phone before linking again.",
 		WALoggedOut:        "You were logged out from another device. Relogin to continue using the bridge.",
 		WANotLoggedIn:      "You're not logged into WhatsApp. Relogin to continue using the bridge.",
 		WAMainDeviceGone:   "Your phone was logged out from WhatsApp. Relogin to continue using the bridge.",
@@ -135,7 +137,11 @@ func (wa *WhatsAppClient) handleWAEvent(rawEvt any) (success bool) {
 			"is_active":             evt.IsActive,
 			"time_enforcement_ends": evt.TimeEnforcementEnds.Time,
 		})
-		wa.UserLogin.Metadata.(*waid.UserLoginMetadata).ReachoutTimelockUntil = evt.TimeEnforcementEnds.Time
+		meta := wa.UserLogin.Metadata.(*waid.UserLoginMetadata)
+		meta.ReachoutTimelockUntil, meta.ReachoutEnforcement = time.Time{}, ""
+		if evt.IsActive && evt.TimeEnforcementEnds.After(time.Now()) {
+			meta.ReachoutTimelockUntil, meta.ReachoutEnforcement = evt.TimeEnforcementEnds.Time, evt.EnforcementType
+		}
 		if wa.UserLogin.BridgeState.GetPrevUnsent().StateEvent == status.StateConnected {
 			wa.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 		}
@@ -565,18 +571,32 @@ func (wa *WhatsAppClient) handleWAChatPresence(ctx context.Context, evt *events.
 	})
 }
 
-func (wa *WhatsAppClient) handleWALogout(ctx context.Context, reason events.ConnectFailureReason, onConnect bool) {
-	errorCode := WAUnknownLogout
-	if reason == events.ConnectFailureLoggedOut {
-		errorCode = WALoggedOut
-	} else if reason == events.ConnectFailureMainDeviceGone {
-		errorCode = WAMainDeviceGone
+func logoutError(reason events.ConnectFailureReason, onConnect bool) status.BridgeStateErrorCode {
+	switch reason {
+	case events.ConnectFailureLoggedOut:
+		if onConnect {
+			return WALoginRejected
+		}
+		return WALoggedOut
+	case events.ConnectFailureMainDeviceGone:
+		return WAMainDeviceGone
+	default:
+		return WAUnknownLogout
 	}
+}
+
+func (wa *WhatsAppClient) handleWALogout(ctx context.Context, reason events.ConnectFailureReason, onConnect bool) {
+	errorCode := logoutError(reason, onConnect)
 	wa.Disconnect()
 	wa.Client = nil
 	wa.JID = types.EmptyJID
 	wa.LID = types.EmptyJID
-	wa.UserLogin.Metadata.(*waid.UserLoginMetadata).WADeviceID = 0
+	meta := wa.UserLogin.Metadata.(*waid.UserLoginMetadata)
+	meta.WADeviceID = 0
+	meta.LogoutError, meta.LogoutOnConnect = string(errorCode), new(onConnect)
+	if err := wa.UserLogin.Save(ctx); err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to persist WhatsApp logout")
+	}
 	err := wa.Main.DB.Conversation.DeleteAll(ctx, wa.UserLogin.ID)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to delete history sync data on logout")

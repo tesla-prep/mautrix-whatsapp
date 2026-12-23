@@ -37,12 +37,24 @@ func (wa *WhatsAppClient) FillBridgeState(state status.BridgeState) status.Bridg
 		state.Error = WAPhoneOffline
 		state.UserAction = status.UserActionOpenNative
 	}
-	rtu := wa.UserLogin.Metadata.(*waid.UserLoginMetadata).ReachoutTimelockUntil
-	if !rtu.IsZero() {
+	meta := wa.UserLogin.Metadata.(*waid.UserLoginMetadata)
+	if meta.ReachoutTimelockUntil.After(time.Now()) {
 		if state.Info == nil {
 			state.Info = make(map[string]any)
 		}
-		state.Info["reachout_timelock_until"] = rtu
+		state.Info["reachout_timelock_until"] = meta.ReachoutTimelockUntil
+		if meta.ReachoutEnforcement != "" {
+			state.Info["enforcement_type"] = meta.ReachoutEnforcement
+		}
+	} else {
+		delete(state.Info, "reachout_timelock_until")
+		delete(state.Info, "enforcement_type")
+	}
+	if state.StateEvent == status.StateBadCredentials && meta.LogoutOnConnect != nil {
+		if state.Info == nil {
+			state.Info = make(map[string]any)
+		}
+		state.Info["on_connect"] = *meta.LogoutOnConnect
 	}
 	return state
 }

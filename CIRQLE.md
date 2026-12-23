@@ -50,8 +50,8 @@ and deployed from `cirqle-agents/deploy/team-messenger/prod/compose.yaml`.
   patch's own log line has the group and whether it was a reset, not the link;
   whatsmeow's debug traffic log (`logging.min_level: debug`) still holds
   WhatsApp's answer with the invite code.
-- Channels the login owns, administers or follows get rooms: two minutes after
-  connecting and then hourly, the bridge lists the subscribed channels
+- Channels the login owns, administers or follows get rooms: after an initial delay of 2–17 minutes
+  and then every four hours by default (±15 minutes), the bridge lists the subscribed channels
   (`GetSubscribedNewsletters`, at most 100), resyncs each one (name, avatar, the
   login's role) and fetches the posts newer than the room's last one (at most 50,
   so a new room starts with the latest 50). Posts that arrive as messages are
@@ -69,6 +69,24 @@ and deployed from `cirqle-agents/deploy/team-messenger/prod/compose.yaml`.
   spaces, so a number connected in Directory with no chats bridged yet was
   missing from the number picker, and the relay bot had nowhere to add its
   readers or the number's state.
+
+## Connection settings
+
+Under `network`, `login_proxies` maps quoted login IDs (digits) or owner Matrix
+IDs to HTTP, HTTPS or SOCKS5 URLs. A phone number wins over the owner.
+QR pairing only knows the owner. Unmapped logins use `get_proxy_url`, then
+the static `proxy` if no provider is configured, otherwise the normal direct
+route when neither is configured. A configured route failure stops that
+attempt. Keep credentials outside Git and restrict config access to the
+service owner. `proxy_only_login` explicitly allows direct authenticated
+connections. The first client uses its selected route to check the web
+version, or keeps the cached version if routes exist but none applies.
+
+Phone-code pairing uses the configured browser and OS where supported.
+Unrecognised values fall back to Chrome and Linux for this protocol step.
+Set `newsletter_sync_interval` to a duration such as `4h` and list quoted
+login IDs in `newsletter_sync_disabled` to skip periodic channel refresh.
+Live channel events still arrive.
 
 ## WhatsApp connection diagnostics
 
@@ -96,7 +114,10 @@ ORDER BY rowid DESC LIMIT 30;
 ```
 
 * A `device_removed` event means WhatsApp revoked a running session.
-  A `logged_out` event with code 401 during connection is a separate case.
+  Code 401 with `on_connect=true` becomes `wa-login-rejected`. A running
+  session removed with 401 reports `wa-logged-out`. The bridge saves the
+  phase and reason across restarts. An active reachout restriction includes
+  `enforcement_type` when supplied and an expiry in bridge state.
   Neither establishes why the session was revoked. Look for an explicit
   `temporary_ban` or `reachout_timelock` event in the same session.
 * `before` and `after` describe the observed connection transitions.
