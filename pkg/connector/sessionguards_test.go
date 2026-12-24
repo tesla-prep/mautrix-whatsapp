@@ -117,6 +117,8 @@ func TestNewLoginKeepsRunningRestriction(t *testing.T) {
 }
 
 func TestLookupNumberCachesAndCoalesces(t *testing.T) {
+	isOnWhatsappCache.Clear()
+	t.Cleanup(isOnWhatsappCache.Clear)
 	ctx := context.Background()
 	var calls atomic.Int32
 	query := func(_ context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
