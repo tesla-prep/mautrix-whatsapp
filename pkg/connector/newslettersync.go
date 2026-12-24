@@ -54,11 +54,7 @@ func (wa *WhatsAppClient) newsletterSyncLoop(ctx context.Context) {
 	if wa.disableNewsletter || slices.Contains(wa.Main.Config.NewsletterSyncDisabled, string(wa.UserLogin.ID)) {
 		return
 	}
-	interval := wa.Main.Config.NewsletterSyncInterval
-	if interval <= 0 {
-		interval = newsletterSyncInterval
-	}
-	jitter := min(15*time.Minute, interval/4)
+	interval, jitter := wa.newsletterSyncTiming()
 	timer := time.NewTimer(newsletterSyncDelay + rand.N(jitter+1))
 	defer timer.Stop()
 	for {
@@ -72,6 +68,14 @@ func (wa *WhatsAppClient) newsletterSyncLoop(ctx context.Context) {
 		}
 		timer.Reset(interval - jitter + rand.N(2*jitter+1))
 	}
+}
+
+func (wa *WhatsAppClient) newsletterSyncTiming() (interval, jitter time.Duration) {
+	interval = wa.Main.Config.NewsletterSyncInterval
+	if interval <= 0 {
+		interval = newsletterSyncInterval
+	}
+	return interval, min(15*time.Minute, interval/4)
 }
 
 // syncNewsletters resyncs each subscribed channel, creating its room in the

@@ -19,6 +19,7 @@ import (
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/waid"
@@ -397,19 +398,7 @@ func (wl *WALogin) onLoginComplete(ctx context.Context) (*bridgev2.LoginStep, er
 	}
 
 	newLoginID := waid.MakeUserLoginID(wl.LoginSuccess.ID)
-	meta := &waid.UserLoginMetadata{
-		WADeviceID: wl.LoginSuccess.ID.Device,
-		LoggedInAt: jsontime.UnixNow(),
-		Timezone:   wl.Timezone,
-
-		HistorySyncPortalsNeedCreating: true,
-	}
-	if old, err := wl.Main.Bridge.GetExistingUserLoginByID(ctx, newLoginID); err != nil {
-		wl.Log.Warn().Err(err).Msg("Failed to load previous login to keep its WhatsApp restriction")
-	} else if old != nil {
-		prev, _ := old.Metadata.(*waid.UserLoginMetadata)
-		keepReachoutTimelock(meta, prev, time.Now())
-	}
+	meta := wl.newLoginMetadata(ctx, newLoginID)
 	ul, err := wl.User.NewLogin(ctx, &database.UserLogin{
 		ID:         newLoginID,
 		RemoteName: "+" + wl.LoginSuccess.ID.User,
@@ -503,6 +492,23 @@ func (wl *WALogin) Cancel() {
 	wl.Closed.Store(true)
 	wl.Client.RemoveEventHandler(wl.EventHandlerID)
 	wl.Client.Disconnect()
+}
+
+func (wl *WALogin) newLoginMetadata(ctx context.Context, id networkid.UserLoginID) *waid.UserLoginMetadata {
+	meta := &waid.UserLoginMetadata{
+		WADeviceID: wl.LoginSuccess.ID.Device,
+		LoggedInAt: jsontime.UnixNow(),
+		Timezone:   wl.Timezone,
+
+		HistorySyncPortalsNeedCreating: true,
+	}
+	if old, err := wl.Main.Bridge.GetExistingUserLoginByID(ctx, id); err != nil {
+		wl.Log.Warn().Err(err).Msg("Failed to load previous login to keep its WhatsApp restriction")
+	} else if old != nil {
+		prev, _ := old.Metadata.(*waid.UserLoginMetadata)
+		keepReachoutTimelock(meta, prev, time.Now())
+	}
+	return meta
 }
 
 // WhatsApp only pushes a reachout timelock when it starts, so a relink of the
