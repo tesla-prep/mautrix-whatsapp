@@ -397,6 +397,19 @@ func (wl *WALogin) onLoginComplete(ctx context.Context) (*bridgev2.LoginStep, er
 	}
 
 	newLoginID := waid.MakeUserLoginID(wl.LoginSuccess.ID)
+	meta := &waid.UserLoginMetadata{
+		WADeviceID: wl.LoginSuccess.ID.Device,
+		LoggedInAt: jsontime.UnixNow(),
+		Timezone:   wl.Timezone,
+
+		HistorySyncPortalsNeedCreating: true,
+	}
+	if old, err := wl.Main.Bridge.GetExistingUserLoginByID(ctx, newLoginID); err != nil {
+		wl.Log.Warn().Err(err).Msg("Failed to load previous login to keep its WhatsApp restriction")
+	} else if old != nil {
+		prev, _ := old.Metadata.(*waid.UserLoginMetadata)
+		keepReachoutTimelock(meta, prev, time.Now())
+	}
 	ul, err := wl.User.NewLogin(ctx, &database.UserLogin{
 		ID:         newLoginID,
 		RemoteName: "+" + wl.LoginSuccess.ID.User,
@@ -404,13 +417,7 @@ func (wl *WALogin) onLoginComplete(ctx context.Context) (*bridgev2.LoginStep, er
 			Phone: "+" + wl.LoginSuccess.ID.User,
 			Name:  wl.LoginSuccess.BusinessName,
 		},
-		Metadata: &waid.UserLoginMetadata{
-			WADeviceID: wl.LoginSuccess.ID.Device,
-			LoggedInAt: jsontime.UnixNow(),
-			Timezone:   wl.Timezone,
-
-			HistorySyncPortalsNeedCreating: true,
-		},
+		Metadata: meta,
 	}, &bridgev2.NewLoginParams{
 		DeleteOnConflict: true,
 	})
@@ -496,6 +503,14 @@ func (wl *WALogin) Cancel() {
 	wl.Closed.Store(true)
 	wl.Client.RemoveEventHandler(wl.EventHandlerID)
 	wl.Client.Disconnect()
+}
+
+// WhatsApp only pushes a reachout timelock when it starts, so a relink of the
+// same number must keep one that is still running.
+func keepReachoutTimelock(next, prev *waid.UserLoginMetadata, now time.Time) {
+	if prev != nil && prev.ReachoutTimelockUntil.After(now) {
+		next.ReachoutTimelockUntil, next.ReachoutEnforcement = prev.ReachoutTimelockUntil, prev.ReachoutEnforcement
+	}
 }
 
 // PairPhone validates a small set of browser and OS labels. The generic

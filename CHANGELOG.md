@@ -13,12 +13,13 @@
 
 ### Changed
 
-* Phone-code pairing uses supported browser and OS settings. Offline logins skip typing notifications unless presence is enabled on typing.
+* Phone-code pairing uses supported browser and OS settings.
 * Channel refresh defaults to four hours with jitter and supports per-login exclusions. Repeated phone lookups share positive and negative results for four hours.
 
 ### Fixed
 
 * Clear the saved companion device on logout and stop reporting inactive or expired new-chat restrictions.
+* A relink of the same number keeps a new-chat restriction that is still running.
 
 ## [26.10.0]
 
