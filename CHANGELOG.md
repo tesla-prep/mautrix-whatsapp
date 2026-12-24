@@ -1,3 +1,26 @@
+## [26.12.0]
+
+### Added
+
+* Added optional Linux TUN routing for WhatsApp logins and a separate bridge proxy. This mode requires static SOCKS5 routes with UDP support, sing-box, a TUN device and a dedicated container network namespace. An unmapped login cannot connect in tunnel mode.
+
+## [26.11.0]
+
+### Added
+
+* Per-login and owner proxy settings for pairing, reconnects and the initial web version check.
+* Separate connection-time rejection from live device removal. Persist the logout reason and include the restriction type and connection phase in diagnostics and bridge state.
+
+### Changed
+
+* Phone-code pairing uses supported browser and OS settings.
+* Channel refresh defaults to four hours with jitter and supports per-login exclusions. Repeated phone lookups share positive and negative results for four hours.
+
+### Fixed
+
+* Clear the saved companion device on logout and stop reporting inactive or expired new-chat restrictions.
+* A relink of the same number keeps a new-chat restriction that is still running.
+
 ## [26.10.0]
 
 ### Added

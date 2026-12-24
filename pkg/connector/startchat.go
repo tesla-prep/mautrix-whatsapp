@@ -71,6 +71,15 @@ type isOnWhatsappCacheEntry struct {
 }
 
 var isOnWhatsappCache = exsync.NewMap[string, isOnWhatsappCacheEntry]()
+var lookupLock exsync.KeyedMutex[string]
+
+func cacheWhatsAppLookup(number string, jid types.JID) {
+	// Bound the number of retained user inputs, including invalid numbers.
+	if isOnWhatsappCache.Len() >= 10000 {
+		isOnWhatsappCache.Clear()
+	}
+	isOnWhatsappCache.Set(number, isOnWhatsappCacheEntry{jid: jid, ts: time.Now()})
+}
 
 func (wa *WhatsAppClient) validateIdentifer(ctx context.Context, number string) (types.JID, error) {
 	if strings.HasSuffix(number, "@"+types.BotServer) || strings.HasSuffix(number, "@"+types.HiddenUserServer) {
@@ -86,16 +95,29 @@ func (wa *WhatsAppClient) validateIdentifer(ctx context.Context, number string) 
 		return types.EmptyJID, ErrInputLooksLikeEmail
 	} else if wa.Client == nil || !wa.Client.IsLoggedIn() {
 		return types.EmptyJID, bridgev2.ErrNotLoggedIn
-	} else if entry, ok := isOnWhatsappCache.Get(number); ok && time.Since(entry.ts) < 4*time.Hour {
+	}
+	return lookupNumber(ctx, "+"+strings.TrimPrefix(number, "+"), wa.Client.IsOnWhatsApp)
+}
+
+// lookupNumber asks WhatsApp about a number at most once in 4 hours, and
+// concurrent lookups of one number wait for the first instead of asking again.
+func lookupNumber(ctx context.Context, number string, query func(context.Context, []string) ([]types.IsOnWhatsAppResponse, error)) (types.JID, error) {
+	lookupLock.Lock(number)
+	defer lookupLock.Unlock(number)
+	if entry, ok := isOnWhatsappCache.Get(number); ok && time.Since(entry.ts) < 4*time.Hour {
+		if entry.jid.IsEmpty() {
+			return types.EmptyJID, bridgev2.WrapRespErr(fmt.Errorf("number is not on WhatsApp"), mautrix.MNotFound)
+		}
 		return entry.jid, nil
-	} else if resp, err := wa.Client.IsOnWhatsApp(ctx, []string{number}); err != nil {
+	} else if resp, err := query(ctx, []string{number}); err != nil {
 		return types.EmptyJID, fmt.Errorf("failed to check if number is on WhatsApp: %w", err)
 	} else if len(resp) == 0 {
 		return types.EmptyJID, fmt.Errorf("the server did not respond to the query")
 	} else if !resp[0].IsIn {
+		cacheWhatsAppLookup(number, types.EmptyJID)
 		return types.EmptyJID, bridgev2.WrapRespErr(fmt.Errorf("the server said +%s is not on WhatsApp", resp[0].JID.User), mautrix.MNotFound)
 	} else {
-		isOnWhatsappCache.Set(number, isOnWhatsappCacheEntry{resp[0].JID, time.Now()})
+		cacheWhatsAppLookup(number, resp[0].JID)
 		return resp[0].JID, nil
 	}
 }

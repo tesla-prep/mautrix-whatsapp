@@ -43,6 +43,9 @@ type UserLoginMetadata struct {
 
 	HistorySyncPortalsNeedCreating bool      `json:"history_sync_portals_need_creating,omitzero"`
 	ReachoutTimelockUntil          time.Time `json:"reachout_timelock_until,omitzero"`
+	ReachoutEnforcement            string    `json:"reachout_enforcement,omitempty"`
+	LogoutError                    string    `json:"logout_error,omitempty"`
+	LogoutOnConnect                *bool     `json:"logout_on_connect,omitempty"`
 
 	MData json.RawMessage `json:"mdata,omitempty"`
 }

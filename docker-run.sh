@@ -33,4 +33,12 @@ fi
 
 cd /data
 fixperms
+mode=$(yq -r '.network.proxy_tunnel // false' /data/config.yaml) || exit 1
+if [ "${WA_REQUIRE_TUNNEL:-false}" = true ] && [ "$mode" != true ]; then
+	echo "Tunnel overlay requires network.proxy_tunnel=true" >&2
+	exit 1
+fi
+if [ "$mode" = "true" ]; then
+	exec bash /docker-tunnel.sh "$UID" "$GID"
+fi
 exec su-exec $UID:$GID /usr/bin/mautrix-whatsapp

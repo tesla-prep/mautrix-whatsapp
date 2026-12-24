@@ -19,6 +19,7 @@ import (
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/waid"
@@ -143,16 +144,11 @@ const LoginConnectWait = 30 * time.Second
 const LoginPairPhoneWait = 30 * time.Second
 
 func (wl *WALogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
-	wl.Main.firstClientConnectOnce.Do(wl.Main.onFirstClientConnect)
 	device := wl.Main.DeviceStore.NewDevice()
 	wl.Client = whatsmeow.NewClient(device, waLog.Zerolog(wl.Log))
 	wl.Client.EnableAutoReconnect = false
 	wl.Client.DisableLoginAutoReconnect = true
 	wl.EventHandlerID = wl.Client.AddEventHandler(wl.handleEvent)
-	if err := wl.Main.updateProxy(ctx, wl.Client, true); err != nil {
-		return nil, err
-	}
-
 	if wl.PhoneCode {
 		return &bridgev2.LoginStep{
 			Type:   bridgev2.LoginStepTypeUserInput,
@@ -166,6 +162,9 @@ func (wl *WALogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 				}},
 			},
 		}, nil
+	}
+	if err := wl.Main.updateProxy(ctx, wl.Client, proxyLogin, "", string(wl.User.MXID)); err != nil {
+		return nil, err
 	}
 	err := wl.Client.Connect()
 	if err != nil {
@@ -198,6 +197,15 @@ func (wl *WALogin) StartWithOverride(ctx context.Context, old *bridgev2.UserLogi
 }
 
 func (wl *WALogin) SubmitUserInput(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
+	phone := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, input["phone_number"])
+	if err := wl.Main.updateProxy(ctx, wl.Client, proxyLogin, phone, string(wl.User.MXID)); err != nil {
+		return nil, err
+	}
 	err := wl.Client.Connect()
 	if err != nil {
 		wl.Log.Err(err).Msg("Failed to connect to WhatsApp for phone code login")
@@ -212,7 +220,8 @@ func (wl *WALogin) SubmitUserInput(ctx context.Context, input map[string]string)
 	}
 	pairCtx, cancelPair := context.WithTimeout(ctx, LoginPairPhoneWait)
 	defer cancelPair()
-	pairingCode, err := wl.Client.PairPhone(pairCtx, input["phone_number"], true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+	kind, label := wl.Main.Config.pairingClient()
+	pairingCode, err := wl.Client.PairPhone(pairCtx, input["phone_number"], true, kind, label)
 	if err != nil {
 		wl.Log.Err(err).Msg("Failed to request phone code login")
 		if errors.Is(err, whatsmeow.ErrPhoneNumberTooShort) {
@@ -389,6 +398,7 @@ func (wl *WALogin) onLoginComplete(ctx context.Context) (*bridgev2.LoginStep, er
 	}
 
 	newLoginID := waid.MakeUserLoginID(wl.LoginSuccess.ID)
+	meta := wl.newLoginMetadata(ctx, newLoginID)
 	ul, err := wl.User.NewLogin(ctx, &database.UserLogin{
 		ID:         newLoginID,
 		RemoteName: "+" + wl.LoginSuccess.ID.User,
@@ -396,13 +406,7 @@ func (wl *WALogin) onLoginComplete(ctx context.Context) (*bridgev2.LoginStep, er
 			Phone: "+" + wl.LoginSuccess.ID.User,
 			Name:  wl.LoginSuccess.BusinessName,
 		},
-		Metadata: &waid.UserLoginMetadata{
-			WADeviceID: wl.LoginSuccess.ID.Device,
-			LoggedInAt: jsontime.UnixNow(),
-			Timezone:   wl.Timezone,
-
-			HistorySyncPortalsNeedCreating: true,
-		},
+		Metadata: meta,
 	}, &bridgev2.NewLoginParams{
 		DeleteOnConflict: true,
 	})
@@ -488,4 +492,52 @@ func (wl *WALogin) Cancel() {
 	wl.Closed.Store(true)
 	wl.Client.RemoveEventHandler(wl.EventHandlerID)
 	wl.Client.Disconnect()
+}
+
+func (wl *WALogin) newLoginMetadata(ctx context.Context, id networkid.UserLoginID) *waid.UserLoginMetadata {
+	meta := &waid.UserLoginMetadata{
+		WADeviceID: wl.LoginSuccess.ID.Device,
+		LoggedInAt: jsontime.UnixNow(),
+		Timezone:   wl.Timezone,
+
+		HistorySyncPortalsNeedCreating: true,
+	}
+	if old, err := wl.Main.Bridge.GetExistingUserLoginByID(ctx, id); err != nil {
+		wl.Log.Warn().Err(err).Msg("Failed to load previous login to keep its WhatsApp restriction")
+	} else if old != nil {
+		prev, _ := old.Metadata.(*waid.UserLoginMetadata)
+		keepReachoutTimelock(meta, prev, time.Now())
+	}
+	return meta
+}
+
+// WhatsApp only pushes a reachout timelock when it starts, so a relink of the
+// same number must keep one that is still running.
+func keepReachoutTimelock(next, prev *waid.UserLoginMetadata, now time.Time) {
+	if prev != nil && prev.ReachoutTimelockUntil.After(now) {
+		next.ReachoutTimelockUntil, next.ReachoutEnforcement = prev.ReachoutTimelockUntil, prev.ReachoutEnforcement
+	}
+}
+
+// PairPhone validates a small set of browser and OS labels. The generic
+// DeviceProps name is not a valid OS label, so keep the SDK-compatible default.
+func (c *Config) pairingClient() (whatsmeow.PairClientType, string) {
+	kind, browser := whatsmeow.PairClientChrome, "Chrome"
+	switch strings.ToLower(c.BrowserName) {
+	case "firefox":
+		kind, browser = whatsmeow.PairClientFirefox, "Firefox"
+	case "safari":
+		kind, browser = whatsmeow.PairClientSafari, "Safari"
+	case "edge":
+		kind, browser = whatsmeow.PairClientEdge, "Edge"
+	case "opera":
+		kind, browser = whatsmeow.PairClientOpera, "Opera"
+	}
+	osName := c.OSName
+	switch osName {
+	case "Linux", "Windows", "Mac OS":
+	default:
+		osName = "Linux"
+	}
+	return kind, browser + " (" + osName + ")"
 }

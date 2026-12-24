@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -212,18 +213,39 @@ func (wa *WhatsAppConnector) onFirstBackgroundConnect() {
 	store.SetWAVersion(ver)
 }
 
-func (wa *WhatsAppConnector) onFirstClientConnect() {
-	wa.Bridge.Log.Debug().Msg("Fetching latest WhatsApp web version number")
+func (wa *WhatsAppConnector) onFirstClientConnect(route *url.URL) {
 	ctx := wa.Bridge.BackgroundCtx
-	ver, err := whatsmeow.GetLatestVersion(ctx, &http.Client{
-		Transport: &http.Transport{
-			DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-			TLSHandshakeTimeout:   5 * time.Second,
-			ResponseHeaderTimeout: 5 * time.Second,
-			ForceAttemptHTTP2:     true,
-		},
-		Timeout: 10 * time.Second,
-	})
+	meclCtx, cancel := context.WithCancel(ctx)
+	wa.stopMediaEditCacheLoop.Store(&cancel)
+	go wa.mediaEditCacheExpireLoop(meclCtx)
+	var tr *http.Transport
+	if wa.Config.ProxyTunnel {
+		tr = wa.Config.tunnelTransport(tunnelSource{})
+	} else {
+		if raw, err := wa.Config.bridgeProxyURL(); err != nil {
+			wa.Bridge.Log.Error().Msg("Invalid bridge proxy, using cached version")
+			return
+		} else if raw != "" {
+			route, err = parseProxy(raw)
+			if err != nil {
+				return
+			}
+		}
+		if route == nil && (len(wa.Config.LoginProxies) > 0 || wa.Config.Proxy != "" || wa.Config.GetProxyURL != "") {
+			wa.Bridge.Log.Debug().Msg("Using cached WhatsApp web version without a proxy route")
+			return
+		}
+		tr = &http.Transport{
+			DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 5 * time.Second, ForceAttemptHTTP2: true,
+		}
+		if route != nil {
+			tr.Proxy = http.ProxyURL(route)
+		}
+	}
+	defer tr.CloseIdleConnections()
+	wa.Bridge.Log.Debug().Msg("Fetching latest WhatsApp web version number")
+	ver, err := whatsmeow.GetLatestVersion(ctx, &http.Client{Transport: tr, Timeout: 10 * time.Second})
 	if err != nil {
 		wa.Bridge.Log.Err(err).Msg("Failed to get latest WhatsApp web version number")
 	} else {
@@ -234,9 +256,6 @@ func (wa *WhatsAppConnector) onFirstClientConnect() {
 		store.SetWAVersion(*ver)
 		wa.Bridge.DB.KV.Set(ctx, kvWAVersion, ver.String())
 	}
-	meclCtx, cancel := context.WithCancel(ctx)
-	wa.stopMediaEditCacheLoop.Store(&cancel)
-	go wa.mediaEditCacheExpireLoop(meclCtx)
 }
 
 func (wa *WhatsAppConnector) GenerateTransactionID(_ id.UserID, _ id.RoomID, _ event.Type) networkid.RawTransactionID {

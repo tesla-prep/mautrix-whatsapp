@@ -3,6 +3,7 @@ package connector
 import (
 	_ "embed"
 	"fmt"
+	"os"
 	"strings"
 	"text/template"
 	"time"
@@ -29,9 +30,16 @@ type Config struct {
 	OSName      string `yaml:"os_name"`
 	BrowserName string `yaml:"browser_name"`
 
-	Proxy          string `yaml:"proxy"`
-	GetProxyURL    string `yaml:"get_proxy_url"`
-	ProxyOnlyLogin bool   `yaml:"proxy_only_login"`
+	BridgeProxy            string `yaml:"bridge_proxy"`
+	ProxyTunnel            bool   `yaml:"proxy_tunnel"`
+	TunnelDNS              string `yaml:"tunnel_dns"`
+	tunnelSources          map[string]tunnelSource
+	LoginProxies           map[string]string `yaml:"login_proxies"`
+	NewsletterSyncDisabled []string          `yaml:"newsletter_sync_disabled"`
+	NewsletterSyncInterval time.Duration     `yaml:"newsletter_sync_interval"`
+	Proxy                  string            `yaml:"proxy"`
+	GetProxyURL            string            `yaml:"get_proxy_url"`
+	ProxyOnlyLogin         bool              `yaml:"proxy_only_login"`
 
 	DisplaynameTemplate string `yaml:"displayname_template"`
 
@@ -91,6 +99,28 @@ func (c *Config) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func (c *Config) PostProcess() error {
+	if _, err := c.bridgeProxyURL(); err != nil {
+		return err
+	}
+	if !c.ProxyTunnel && (os.Getenv("WA_REQUIRE_TUNNEL") == "true" || os.Getenv("WA_TUNNEL_PLAN") != "") {
+		return fmt.Errorf("container requires network.proxy_tunnel=true")
+	}
+	if c.ProxyTunnel {
+		if err := c.validateTunnel(); err != nil {
+			return err
+		}
+	}
+	if c.NewsletterSyncInterval < 0 {
+		return fmt.Errorf("newsletter_sync_interval must be non-negative")
+	}
+	for key, raw := range c.LoginProxies {
+		if key == "" || raw == "" {
+			return fmt.Errorf("empty login proxy key or address")
+		}
+		if _, err := parseProxy(raw); err != nil {
+			return err
+		}
+	}
 	var err error
 	c.displaynameTemplate, err = template.New("displayname").Parse(c.DisplaynameTemplate)
 	if err != nil {
@@ -109,6 +139,12 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str, "browser_name")
 
 	helper.Copy(up.Str|up.Null, "proxy")
+	helper.Copy(up.Map, "login_proxies")
+	helper.Copy(up.Str|up.Null, "bridge_proxy")
+	helper.Copy(up.Bool, "proxy_tunnel")
+	helper.Copy(up.Str|up.Null, "tunnel_dns")
+	helper.Copy(up.List, "newsletter_sync_disabled")
+	helper.Copy(up.Str|up.Int, "newsletter_sync_interval")
 	helper.Copy(up.Str|up.Null, "get_proxy_url")
 	helper.Copy(up.Bool, "proxy_only_login")
 

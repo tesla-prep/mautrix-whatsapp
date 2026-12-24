@@ -76,7 +76,15 @@ func (wa *WhatsAppConnector) LoadUserLogin(ctx context.Context, login *bridgev2.
 
 	if w.Device != nil {
 		log := w.UserLogin.Log.With().Str("component", "whatsmeow").Logger()
-		w.Client = whatsmeow.NewClient(w.Device, waLog.Zerolog(log))
+		client := whatsmeow.NewClient(w.Device, waLog.Zerolog(log))
+		// Pin the transports before exposing the client to media or background
+		// work. Reconnecting must not replace a transport already in use.
+		if wa.Config.ProxyTunnel {
+			if err := wa.Config.setLoginTunnel(client, proxyConnect, string(login.ID), string(login.UserMXID)); err != nil {
+				return err
+			}
+		}
+		w.Client = client
 		w.Client.AddEventHandlerWithSuccessStatus(w.handleWAEvent)
 		w.Client.SynchronousAck = true
 		w.Client.EnableDecryptedEventBuffer = wa.Bridge.Config.PortalEventBuffer == 0
@@ -124,7 +132,7 @@ type WhatsAppClient struct {
 	offlineSyncWaiter  atomic.Pointer[chan error]
 	isNewLogin         bool
 	pushNamesSynced    *exsync.Event
-	lastPresence       types.Presence
+	lastPresence       atomic.Pointer[types.Presence]
 
 	disableNewsletter bool
 
@@ -214,14 +222,18 @@ func (wa *WhatsAppClient) Connect(ctx context.Context) {
 			StateEvent: status.StateBadCredentials,
 			Error:      WANotLoggedIn,
 		}
+		if reason := wa.UserLogin.Metadata.(*waid.UserLoginMetadata).LogoutError; reason != "" {
+			state.Error = status.BridgeStateErrorCode(reason)
+		}
 		wa.UserLogin.BridgeState.Send(state)
 		return
 	}
 	wa.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
 	wa.diagnostics.connecting()
-	wa.Main.firstClientConnectOnce.Do(wa.Main.onFirstClientConnect)
-	if err := wa.Main.updateProxy(ctx, wa.Client, false); err != nil {
+	if err := wa.Main.updateProxy(ctx, wa.Client, proxyConnect, string(wa.UserLogin.ID), string(wa.UserLogin.UserMXID)); err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to update proxy")
+		wa.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateUnknownError, Error: WAConnectionFailed})
+		return
 	}
 	if ctx.Err() != nil {
 		return
@@ -279,8 +291,8 @@ func (wa *WhatsAppClient) ConnectBackground(ctx context.Context, params *bridgev
 	wa.offlineSyncWaiter.Store(&ch)
 	defer wa.offlineSyncWaiter.Store(nil)
 	wa.Main.backgroundConnectOnce.Do(wa.Main.onFirstBackgroundConnect)
-	if err := wa.Main.updateProxy(ctx, wa.Client, false); err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to update proxy")
+	if err := wa.Main.updateProxy(ctx, wa.Client, proxyBackground, string(wa.UserLogin.ID), string(wa.UserLogin.UserMXID)); err != nil {
+		return err
 	}
 	wa.Client.GetClientPayload = func() *waWa6.ClientPayload {
 		payload := wa.GetStore().GetClientPayload()
@@ -455,7 +467,7 @@ func (wa *WhatsAppClient) HandleMatrixViewingChat(ctx context.Context, msg *brid
 		presence = types.PresenceUnavailable
 	}
 
-	if wa.lastPresence != presence {
+	if prev := wa.lastPresence.Load(); prev == nil || *prev != presence {
 		err := wa.updatePresence(ctx, presence)
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to set presence when viewing chat")
@@ -494,7 +506,7 @@ func (wa *WhatsAppClient) HandleMatrixViewingChat(ctx context.Context, msg *brid
 func (wa *WhatsAppClient) updatePresence(ctx context.Context, presence types.Presence) error {
 	err := wa.Client.SendPresence(ctx, presence)
 	if err == nil {
-		wa.lastPresence = presence
+		wa.lastPresence.Store(&presence)
 	}
 	return err
 }
