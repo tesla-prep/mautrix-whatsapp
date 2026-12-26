@@ -1,3 +1,9 @@
+## [26.12.1]
+
+### Fixed
+
+* Recover the reason and connection phase for older disconnected logins when the last journal entry confirms a 401 for the same session.
+
 ## [26.12.0]
 
 ### Added

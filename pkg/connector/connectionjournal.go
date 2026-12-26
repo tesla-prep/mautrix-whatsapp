@@ -9,7 +9,34 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/whatsmeow/types/events"
+
+	"go.mau.fi/mautrix-whatsapp/pkg/waid"
 )
+
+// Older builds retained the device ID after logout but lost the reason on
+// restart. A missing device alone cannot tell us why it disappeared.
+func (wa *WhatsAppClient) recoverLogoutReason(ctx context.Context, meta *waid.UserLoginMetadata) {
+	if meta.LogoutError != "" || meta.LogoutOnConnect != nil || meta.LoggedInAt.IsZero() {
+		return
+	}
+	d := &wa.diagnostics
+	session, kind, details, err := wa.Main.DB.LatestConnectionEvent(ctx, wa.Main.Bridge.ID, d.account)
+	if err != nil {
+		wa.UserLogin.Log.Warn().Err(err).Msg("Failed to read previous WhatsApp session state")
+		return
+	}
+	if session != d.session || (kind != "device_removed" && kind != "logged_out") {
+		return
+	}
+	var e connectionEvent
+	if json.Unmarshal([]byte(details), &e) != nil || e.Code == nil || *e.Code != int(events.ConnectFailureLoggedOut) ||
+		e.OnConnect == nil || *e.OnConnect != (kind == "logged_out") {
+		return
+	}
+	meta.LogoutError = string(logoutError(events.ConnectFailureLoggedOut, *e.OnConnect))
+	meta.LogoutOnConnect = e.OnConnect
+}
 
 // Keep SQLite waits out of the WhatsApp event handler. A single FIFO writer
 // keeps the order of events even if the login is replaced while it is busy.
