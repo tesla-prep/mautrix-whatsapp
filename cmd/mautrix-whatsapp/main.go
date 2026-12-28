@@ -21,7 +21,7 @@ var m = mxmain.BridgeMain{
 	Name:        "mautrix-whatsapp",
 	URL:         "https://github.com/mautrix/whatsapp",
 	Description: "A Matrix-WhatsApp puppeting bridge.",
-	Version:     "26.12.1",
+	Version:     "26.12.2",
 	SemCalVer:   true,
 	Connector:   wa,
 }

@@ -1,3 +1,9 @@
+## [26.12.2]
+
+### Fixed
+
+* Check the WhatsApp Web version through a configured login proxy when a direct login starts first and no bridge proxy is set. This prevents a skipped refresh from causing a 405 client-outdated error.
+
 ## [26.12.1]
 
 ### Fixed
