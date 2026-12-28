@@ -1,0 +1,30 @@
+# Copy only the fields below into the existing network section of a private
+# config.yaml. This example intentionally fails validation until edited.
+# Replace each quoted phone key with user_login.id (country code + digits).
+# Replace each empty value with a tested socks5://USER:PASSWORD@IP:PORT URL.
+# Encode special characters in credentials. Never commit your filled copy.
+network:
+    proxy_tunnel: true
+    proxy_only_login: false
+    proxy: null
+    get_proxy_url: null
+    tunnel_dns: "1.1.1.1"
+    # Change the reference together with the first phone key, or use a
+    # separate SOCKS5 URL for shared bridge requests.
+    bridge_proxy: "login:15550000001"
+    login_proxies:
+        # A / NY
+        "15550000001": ""
+        # B / TX 2
+        "15550000002": ""
+        # C / TX 1
+        "15550000003": ""
+        # Main / additional login
+        "15550000004": ""
+        # QR only. Replace the MXID for each owner with user_login.user_mxid
+        # and repeat the corresponding phone URL exactly. For a shared owner
+        # with different proxies, use phone-code pairing instead.
+        # "@account_whatsapp_demo_a:example.org": ""
+        # "@account_whatsapp_demo_b:example.org": ""
+        # "@account_whatsapp_demo_c:example.org": ""
+        # "@account_whatsapp_demo_main:example.org": ""

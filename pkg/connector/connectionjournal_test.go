@@ -49,6 +49,45 @@ func newJournalTestConnector(t *testing.T) (*WhatsAppConnector, *dbutil.Database
 	return wa, raw
 }
 
+func TestRecoverLogoutReason(t *testing.T) {
+	wa, _ := newJournalTestConnector(t)
+	ctx := context.Background()
+	meta := waid.UserLoginMetadata{WADeviceID: 7, LoggedInAt: jsontime.UnixNow()}
+	cli := &WhatsAppClient{Main: wa}
+	cli.diagnostics.init("15550000001", &meta)
+	d := &cli.diagnostics
+	check := func(want status.BridgeStateErrorCode, onConnect bool) {
+		t.Helper()
+		copyMeta := meta
+		cli.recoverLogoutReason(ctx, &copyMeta)
+		if copyMeta.LogoutError != string(want) || (want == "") != (copyMeta.LogoutOnConnect == nil) ||
+			(copyMeta.LogoutOnConnect != nil && *copyMeta.LogoutOnConnect != onConnect) {
+			t.Fatalf("unexpected recovered logout: %s, %v", copyMeta.LogoutError, copyMeta.LogoutOnConnect)
+		}
+	}
+	add := func(session, kind, details string) {
+		t.Helper()
+		if err := wa.DB.InsertConnectionEvent(ctx, wa.Bridge.ID, d.account, session, 123, kind, details); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("", false)
+	add(d.session, "device_removed", `{"code":401,"on_connect":false}`)
+	check(WALoggedOut, false)
+	add(d.session, "connected", "{}")
+	check("", false)
+	add("another-session", "logged_out", `{"code":401,"on_connect":true}`)
+	check("", false)
+	add(d.session, "logged_out", `{"code":401,"on_connect":false}`)
+	check("", false)
+	add(d.session, "logged_out", `{"code":401}`)
+	check("", false)
+	add(d.session, "logged_out", `{"code":401,"on_connect":true}`)
+	check(WALoginRejected, true)
+	meta.LogoutError, meta.LogoutOnConnect = string(WALoggedOut), new(false)
+	check(WALoggedOut, false)
+}
+
 func TestConnectionState(t *testing.T) {
 	if logoutError(events.ConnectFailureLoggedOut, true) != WALoginRejected ||
 		logoutError(events.ConnectFailureLoggedOut, false) != WALoggedOut ||

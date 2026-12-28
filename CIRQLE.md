@@ -79,12 +79,14 @@ the static `proxy` if no provider is configured, otherwise the normal direct
 route when neither is configured. A configured route failure stops that
 attempt. Keep credentials outside Git and restrict config access to the
 service owner. `proxy_only_login` explicitly allows direct authenticated
-connections. The first client uses its selected route to check the web
-version, or keeps the cached version if routes exist but none applies.
+connections. The first client uses its selected proxy to check the web
+version. If it connects directly, the check uses the first non-empty
+`login_proxies` entry in lexicographic key order. This does not change
+the client's own route.
 
 Set `network.bridge_proxy` to an independent URL or `login:<digits>` to
-choose a specific route for the shared WhatsApp version check. Leave it
-unset to retain the previous selection. To route TCP, UDP and DNS through
+override this selection for the shared WhatsApp version check.
+To route TCP, UDP and DNS through
 the Linux container tunnel, see [WhatsApp routing and diagnostics](WHATSAPP-SESSION-GUARDS.md).
 Tunnel mode has stricter validation and requires the optional deployment overlay.
 

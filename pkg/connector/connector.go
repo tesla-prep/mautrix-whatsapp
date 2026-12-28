@@ -222,12 +222,25 @@ func (wa *WhatsAppConnector) onFirstClientConnect(route *url.URL) {
 	if wa.Config.ProxyTunnel {
 		tr = wa.Config.tunnelTransport(tunnelSource{})
 	} else {
-		if raw, err := wa.Config.bridgeProxyURL(); err != nil {
+		raw, err := wa.Config.bridgeProxyURL()
+		if err != nil {
 			wa.Bridge.Log.Error().Msg("Invalid bridge proxy, using cached version")
 			return
-		} else if raw != "" {
+		}
+		// A direct login can win the one-time version check in a mixed deployment.
+		// Use a stable proxy for this request only, without rerouting that login.
+		if raw == "" && route == nil {
+			var first string
+			for key, proxy := range wa.Config.LoginProxies {
+				if key != "" && proxy != "" && (first == "" || key < first) {
+					first, raw = key, proxy
+				}
+			}
+		}
+		if raw != "" {
 			route, err = parseProxy(raw)
 			if err != nil {
+				wa.Bridge.Log.Error().Msg("Invalid WhatsApp version check proxy")
 				return
 			}
 		}
